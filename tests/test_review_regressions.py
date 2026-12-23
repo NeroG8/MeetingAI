@@ -415,18 +415,16 @@ def test_extract_frames_steps_back_when_seek_hits_padded_eof(make_video, monkeyp
     meta = media.probe(source)
     meta.video_duration_ms = 25_000
     meta.duration_ms = 25_000
-    real_batch = media._extract_batch
     seen_seeks = []
 
-    def eof_on_high_seek(video, batch, seek, preview_box):
+    def eof_past_tail(video, batch, seek, preview_box):
         seen_seeks.append(seek)
-        if seek >= 10:
-            return []
-        return real_batch(video, batch, seek, preview_box)
+        return []
 
-    monkeypatch.setattr(media, "_extract_batch", eof_on_high_seek)
+    monkeypatch.setattr(media, "_extract_batch", eof_past_tail)
     frames = list(media.extract_frames(meta, [22_000]))
-    assert len(frames) == 1 and seen_seeks[0] == 22 and seen_seeks[-1] < 10
+    assert len(frames) == 1 and seen_seeks == [22, 7]
+    assert frames[0].getpixel((80, 45))[0] > 235
 
 
 def test_mid_run_video_change_does_not_poison_stage_cache(make_video, monkeypatch):

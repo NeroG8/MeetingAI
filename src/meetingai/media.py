@@ -485,6 +485,37 @@ def _extract_batch(
     ]
 
 
+def _last_frame(
+    video: VideoMeta,
+    preview_box: tuple[int, int, int, int] | None,
+) -> Image.Image | None:
+    """Decode the actual final video frame (handles FFmpeg 6.x EOF past padded duration)."""
+    size = video.width, video.height
+    vf = []
+    if preview_box is not None:
+        x, y, right, bottom = preview_box
+        vf.append(f"crop={right - x}:{bottom - y}:{x}:{y}:exact=1,scale=96:54:flags=area")
+        size = 96, 54
+    for sseof in ("-5", None):
+        args: list[str] = []
+        if sseof is not None:
+            args += ["-sseof", sseof]
+        args += ["-i", video.path, "-map", "0:V:0"]
+        if vf:
+            args += ["-vf", ",".join(vf)]
+        last: bytes | None = None
+        try:
+            for data in _raw(video, args, "rgb24", size[0] * size[1] * 3):
+                last = data
+        except MeetingAIError:
+            if sseof is None:
+                raise
+            continue
+        if last is not None:
+            return Image.frombytes("RGB", size, last)
+    return None
+
+
 def extract_frames(
     video: VideoMeta,
     times_ms: Iterable[int],
@@ -500,15 +531,18 @@ def extract_frames(
         # last source frame for each slot, duplicating it across gaps as needed.
         base_seek = batch[0] // 1000
         # Older FFmpeg releases (e.g. 6.x) can hit immediate EOF when a container's
-        # padded duration pushes -ss past the final video packet; step back if needed.
-        seeks = list(dict.fromkeys([base_seek, max(0, base_seek - 15), max(0, base_seek - 60), 0]))
+        # padded duration pushes -ss or setpts past the final video packet.
+        seeks = list(dict.fromkeys([base_seek, max(0, base_seek - 15)]))
         images: list[Image.Image] = []
         for seek in seeks:
             images = _extract_batch(video, batch, seek, preview_box)
             if len(images) >= len(batch):
                 break
-        if not images:
-            raise _unreadable(Path(video.path))
-        while len(images) < len(batch):
-            images.append(images[-1].copy())
+        if len(images) < len(batch):
+            tail = _last_frame(video, preview_box)
+            if tail is None and not images:
+                raise _unreadable(Path(video.path))
+            fill = tail or images[-1]
+            while len(images) < len(batch):
+                images.append(fill.copy())
         yield from images[: len(batch)]
