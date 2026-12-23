@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.venv/
+venv/
+
+# Local MeetingAI scratch outputs
+.meetingai/
+.multi-model-work/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
