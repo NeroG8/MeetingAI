@@ -410,6 +410,25 @@ def test_terms_truncation_warns_on_stderr(capsys):
     assert result and "omitted" in err.lower()
 
 
+def test_extract_frames_steps_back_when_seek_hits_padded_eof(make_video, monkeypatch):
+    source = make_video("padded_eof.mkv", duration=4, size="160x90", fps=8, color="white")
+    meta = media.probe(source)
+    meta.video_duration_ms = 25_000
+    meta.duration_ms = 25_000
+    real_batch = media._extract_batch
+    seen_seeks = []
+
+    def eof_on_high_seek(video, batch, seek, preview_box):
+        seen_seeks.append(seek)
+        if seek >= 10:
+            return []
+        return real_batch(video, batch, seek, preview_box)
+
+    monkeypatch.setattr(media, "_extract_batch", eof_on_high_seek)
+    frames = list(media.extract_frames(meta, [22_000]))
+    assert len(frames) == 1 and seen_seeks[0] == 22 and seen_seeks[-1] < 10
+
+
 def test_mid_run_video_change_does_not_poison_stage_cache(make_video, monkeypatch):
     import pytest
 

@@ -457,6 +457,34 @@ def _batches(times_ms: Iterable[int]) -> Iterator[list[int]]:
         yield batch
 
 
+def _extract_batch(
+    video: VideoMeta,
+    batch: list[int],
+    seek: int,
+    preview_box: tuple[int, int, int, int] | None,
+) -> list[Image.Image]:
+    args = ["-copyts", "-start_at_zero"]
+    if seek:
+        args += ["-ss", str(seek), "-noaccurate_seek"]
+    expr = "+".join(f"gt(PTS,{t * 1000})" for t in batch)
+    # A final clone flushes the last slot even on ffmpeg releases that
+    # leave EOF on the original timeline after a setpts filter.
+    filters = (
+        "tpad=stop_mode=clone:stop=1,"
+        f"settb=AVTB,setpts='({expr})*1000000',fps=1:start_time=0:round=up:eof_action=pass"
+    )
+    size = video.width, video.height
+    if preview_box is not None:
+        x, y, right, bottom = preview_box
+        filters += f",crop={right - x}:{bottom - y}:{x}:{y}:exact=1,scale=96:54:flags=area"
+        size = 96, 54
+    args += ["-i", video.path, "-map", "0:V:0", "-vf", filters, "-frames:v", str(len(batch))]
+    return [
+        Image.frombytes("RGB", size, data)
+        for data in _raw(video, args, "rgb24", size[0] * size[1] * 3)
+    ]
+
+
 def extract_frames(
     video: VideoMeta,
     times_ms: Iterable[int],
@@ -470,26 +498,17 @@ def extract_frames(
         # Seek to the previous keyframe and keep the preroll. Remap PTS to the
         # number of requested timestamps already passed. Then fps=1 retains the
         # last source frame for each slot, duplicating it across gaps as needed.
-        seek = batch[0] // 1000
-        args = ["-copyts", "-start_at_zero"]
-        if seek:
-            args += ["-ss", str(seek), "-noaccurate_seek"]
-        expr = "+".join(f"gt(PTS,{t * 1000})" for t in batch)
-        # A final clone flushes the last slot even on ffmpeg releases that
-        # leave EOF on the original timeline after a setpts filter.
-        filters = (
-            "tpad=stop_mode=clone:stop=1,"
-            f"settb=AVTB,setpts='({expr})*1000000',fps=1:start_time=0:round=up:eof_action=pass"
-        )
-        size = video.width, video.height
-        if preview_box is not None:
-            x, y, right, bottom = preview_box
-            filters += f",crop={right - x}:{bottom - y}:{x}:{y}:exact=1,scale=96:54:flags=area"
-            size = 96, 54
-        args += ["-i", video.path, "-map", "0:V:0", "-vf", filters, "-frames:v", str(len(batch))]
-        count = 0
-        for data in _raw(video, args, "rgb24", size[0] * size[1] * 3):
-            yield Image.frombytes("RGB", size, data)
-            count += 1
-        if count != len(batch):
+        base_seek = batch[0] // 1000
+        # Older FFmpeg releases (e.g. 6.x) can hit immediate EOF when a container's
+        # padded duration pushes -ss past the final video packet; step back if needed.
+        seeks = list(dict.fromkeys([base_seek, max(0, base_seek - 15), max(0, base_seek - 60), 0]))
+        images: list[Image.Image] = []
+        for seek in seeks:
+            images = _extract_batch(video, batch, seek, preview_box)
+            if len(images) >= len(batch):
+                break
+        if not images:
             raise _unreadable(Path(video.path))
+        while len(images) < len(batch):
+            images.append(images[-1].copy())
+        yield from images[: len(batch)]
