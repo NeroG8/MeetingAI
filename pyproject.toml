@@ -1,0 +1,35 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "meetingai"
+version = "0.1.0"
+description = "Local screen recording evidence for people and coding agents"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+dependencies = [
+    "numpy>=1.26",
+    "pillow>=10.0",
+    "platformdirs>=4.0",
+    "faster-whisper>=1.1,<2.0",
+    "huggingface-hub>=0.23",
+    "tqdm>=4.65",
+]
+
+[project.urls]
+Homepage = "https://github.com/NeroG8/MeetingAI"
+Repository = "https://github.com/NeroG8/MeetingAI"
+Issues = "https://github.com/NeroG8/MeetingAI/issues"
+
+[project.optional-dependencies]
+cuda = ["nvidia-cublas-cu12", "nvidia-cudnn-cu12"]
+dev = ["pytest>=8.0", "ruff>=0.6"]
+
+[project.scripts]
+meetingai = "meetingai.cli:main"
+
+[tool.ruff]
+target-version = "py310"
+line-length = 100

@@ -1,0 +1,70 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.os }} / Python ${{ matrix.python-version }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python-version: ["3.10", "3.12"]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: pyproject.toml
+
+      - name: Set up Python ${{ matrix.python-version }}
+        run: uv python install ${{ matrix.python-version }}
+
+      - name: Install FFmpeg (Ubuntu)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+
+      - name: Install FFmpeg (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ffmpeg
+
+      - name: Install FFmpeg (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: choco install ffmpeg -y --no-progress
+
+      - name: Create venv and install package with dev dependencies
+        shell: bash
+        run: |
+          uv venv --python ${{ matrix.python-version }} .venv
+          uv pip install --python .venv -e ".[dev]"
+
+      - name: Lint and format check (ruff)
+        shell: bash
+        run: |
+          uv run --no-project --python .venv ruff check src tests
+          uv run --no-project --python .venv ruff format --check src tests
+
+      - name: Run offline CPU test suite (pytest)
+        shell: bash
+        run: uv run --no-project --python .venv pytest -q
+
+      - name: Wheel build and CLI/worker smoke test
+        shell: bash
+        run: |
+          uv build --wheel
+          uv run --no-project --isolated --python ${{ matrix.python-version }} --with dist/*.whl meetingai --version
+          uv run --no-project --isolated --python ${{ matrix.python-version }} --with dist/*.whl python -c "import meetingai.asr.worker; print('WORKER_IMPORT_OK')"
