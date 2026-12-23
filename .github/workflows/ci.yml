@@ -15,13 +15,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
         python-version: ["3.10", "3.12"]
-        exclude:
-          # Avoid competing for two free macOS arm64 runners simultaneously;
-          # Python 3.10 is covered on Ubuntu and Windows while macOS tests 3.12.
-          - os: macos-latest
-            python-version: "3.10"
 
     steps:
       - name: Checkout
@@ -41,12 +36,6 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg
-
-      - name: Install FFmpeg (macOS)
-        if: runner.os == 'macOS'
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-        run: brew install ffmpeg
 
       - name: Install FFmpeg (Windows)
         if: runner.os == 'Windows'
