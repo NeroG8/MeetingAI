@@ -1,8 +1,16 @@
 # MeetingAI
 
+[![CI](https://github.com/NeroG8/MeetingAI/actions/workflows/ci.yml/badge.svg)](https://github.com/NeroG8/MeetingAI/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](pyproject.toml)
+
 **录屏讲一遍，AI 就能看懂。**
 
 [English](README.md) | [简体中文](README.zh-CN.md)
+
+![MeetingAI 首屏示意：OBS 游戏录屏转为 3x3 拼图、1:1 闪现报错裁剪与 AI 诊断闭环](docs/assets/hero.png)
+
+> **为什么做这个：** 最近我一直在制作自己的独立游戏，经常用 OBS 录制玩游戏的视频给 Agent 看哪里出了问题。但直接把视频丢给像 GPT 这样的模型阅读非常缓慢、消耗 token 也很大，所以我创建了这个 Skill，核心目的就是减少 AI 理解录屏视频所消耗的时间和 token。
 
 在本地把录屏（`.mp4`、`.mkv`、`.mov`、`.webm`、`.avi`）整理成带时间点句柄的文字稿（`brief.md`）和高清晰度拼图（`sheet-*.jpg`），交给 Claude Code、Codex CLI、Cursor、Windsurf、Antigravity 等能运行命令并看图的 AI Agent 阅读。不用打大段文字描述 Bug，也不用直接传几百 MB 原始视频。
 

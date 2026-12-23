@@ -1,8 +1,16 @@
 # MeetingAI
 
+[![CI](https://github.com/NeroG8/MeetingAI/actions/workflows/ci.yml/badge.svg)](https://github.com/NeroG8/MeetingAI/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](pyproject.toml)
+
 **Record your screen. Talk it through. Hand it to your coding agent.**
 
 [English](README.md) | [简体中文](README.zh-CN.md)
+
+![MeetingAI overview: OBS gameplay recording to 3x3 contact sheet, 1:1 flash crop, and AI coding agent diagnosis](docs/assets/hero.png)
+
+> **Why I built this:** I've been building an indie game lately and constantly record short OBS gameplay clips to show my coding agent what broke. Handing raw videos directly to models like GPT turned out to be painfully slow and token-heavy — so I built this skill to cut down the time and tokens an AI agent needs to understand a screen recording.
 
 MeetingAI is a local-first CLI and Agent Skill that turns a local screen recording (`.mp4`, `.mkv`, `.mov`, `.webm`, `.avi`) into a compact, handle-addressed evidence brief (`brief.md`) plus labeled 4:4:4 contact sheets (`sheet-*.jpg`). Instead of typing long bug reports or uploading raw videos, any coding agent that can run commands and view images (Claude Code, Codex CLI, Cursor, Windsurf, Antigravity) reads the overview first and zooms into native-pixel crops only where details matter.
 
