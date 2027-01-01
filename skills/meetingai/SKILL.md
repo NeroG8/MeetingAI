@@ -26,7 +26,13 @@ description: >-
    `chapters/chNN.md`. Check later corrections, numbers, negations and all distinct requests.
    Verify suspicious repetition against the audio before treating it as repeated instructions.
    Highlights alone are incomplete. Merge duplicated cross-chapter utterances by time.
-3. If the evidence is unclear, inspect only the relevant `evidence/S*.jpg` strip.
+3. For motion or timing questions, check **Automatic replay** in the brief. View the
+   relevant `evidence/S*.jpg` after the overview. Compare the frames before and after
+   the estimated action with the spoken time. If timing is uncertain, use the suggested
+   short `look` range on that same recording. A recorded pause may come from capture
+   or an intentional stop. Do not diagnose a game bug from repeated frames alone.
+   If there is no replay or the question concerns another detail, inspect only the
+   relevant strip or seek the exact moment. Use `--mode lite` to skip automatic replays.
    Treat pointer positions as estimates, never proof of clicks. If the nearest frame is too far
    from a spoken cue or a small event was missed, seek the exact time. Batch related look targets.
    Use the actual run ID or quoted directory from the receipt.

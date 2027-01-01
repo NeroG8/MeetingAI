@@ -64,6 +64,10 @@ meetingai look 7f3a9c21 01:10-01:11 --fps 8 --max-frames 8 --keep-all
 
 ### Choose how many images to review
 
+**Automatic replay in the 2.2.0.dev0 checkout** is a development feature beyond the 2.1.0 download above. Try saying “that landing looked odd” a few seconds after the character stops. MeetingAI searches up to four seconds back from your words and resamples the original video at low resolution. Without narration it can also check a brief pause surrounded by motion. Look under `Automatic replay` for a strip of up to six frames and a timed `look` command. Timing is approximate. A pause may be a recording artifact. Small movements, busy backgrounds and late narration can lead to missed or unrelated moments.
+
+Replays share the detail image limits below. Lite skips replays. Standard, deep and inspect check at most one, two and three windows per recording, respectively. The first run rebuilds the brief and can reuse compatible scan and speech caches.
+
 `--mode auto` uses activity and narration to choose `lite`, `standard` or `deep`. Request `inspect` explicitly. To limit the overview, try `meetingai brief "demo.mp4" --mode deep --max-frames 18`.
 
 | Mode | Overview frame limit | Optional detail images per run |

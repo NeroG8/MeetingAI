@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-from . import keyframes, media, store
+from . import keyframes, media, replay, store
 from .models import BriefManifest, Rect
 from .timecode import format_timecode as tc
 
@@ -40,7 +40,9 @@ def resolve_mode(mode, result, segments):
     if mode != "auto":
         return mode
     request = " ".join(s.text for s in segments)
-    if _MOTION.search(request):
+    if _MOTION.search(request) or any(
+        replay.priority(s.text) for s in segments if not s.low_confidence
+    ):
         return "deep"
     if _DETAIL.search(request) and _DIRECTIONS.search(request):
         return "standard"
@@ -68,15 +70,19 @@ def _pointer(run, t):
     return min(points, key=lambda p: abs(p["end_ms"] - t), default=None)
 
 
-def _target(run, t, text):
+def _spoken_region(text):
     directions = {s.lower().replace(" ", "-") for s in _DIRECTIONS.findall(text)}
-    if len(directions) > 1:
-        # A drag across the screen needs both ends, not an arbitrary first crop.
-        return Rect(0, 0, 100, 100), "full view"
-    if directions:
+    if len(directions) == 1:
         name = next(iter(directions))
         x, y = _POSITIONS[_ZH.get(name, name)]
         return Rect(x - 25, y - 25, 50, 50), "spoken region"
+    # A drag across the screen needs both ends.
+    return Rect(0, 0, 100, 100), "full view"
+
+
+def _target(run, t, text):
+    if _DIRECTIONS.search(text):
+        return _spoken_region(text)
     pointer = _pointer(run, t)
     if pointer:
         return Rect(pointer["x"] - 15, pointer["y"] - 15, 30, 30), "possible pointer"
@@ -104,7 +110,36 @@ def _box(video, region):
     return (x, y, x1, y1)
 
 
-def plan(run: BriefManifest) -> list[dict]:
+def prepare_replays(video, scan, segments, mode):
+    if mode == "lite":
+        return []
+    requests = []
+    for speech, _, segment, text in keyframes.contextual_cues(
+        segments, scan.events, once_per_clause=True
+    ):
+        if segment.low_confidence or not 0 <= speech < video.visual_duration_ms:
+            continue
+        priority = replay.priority(text)
+        if not priority:
+            continue
+        # An explicit region can narrow the search. A pointer or unrelated
+        # HUD update should never move an automatic replay off the action.
+        rect, _ = _spoken_region(text)
+        box = _box(video, rect)
+        requests.append(
+            replay.Request(
+                speech,
+                speech,
+                box,
+                priority,
+                bool(replay.PAST.search(text)),
+                prefer_pause=bool(replay.STALL.search(text)),
+            )
+        )
+    return replay.find(video, scan, mode, requests, silent=all(s.low_confidence for s in segments))
+
+
+def plan(run: BriefManifest, replays=()) -> list[dict]:
     """One sheet per item, never more than the mode's allowance. No answer labels needed."""
     cap = {"lite": 0, "standard": 2, "deep": 4, "inspect": 6}[run.mode]
     if cap == 0:
@@ -132,6 +167,22 @@ def plan(run: BriefManifest) -> list[dict]:
         )
 
     spoken = _contextual_cues(run)
+    for review in replays:
+        request = review.request
+        candidates.append(
+            (
+                11 if request.cue_ms is not None else 5,
+                {
+                    "kind": "motion",
+                    "source": "automatic replay",
+                    "box": request.box,
+                    "anchor_ms": review.anchor_ms,
+                    "event_id": "",
+                    "times_ms": review.times_ms,
+                    "replay": {"cue_ms": request.cue_ms, "reason": review.reason},
+                },
+            )
+        )
     # Prioritize flashes with speech nearby and flashes missing in the overview.
     for e in flashes:
         a, b = e.start_ms, e.end_ms
@@ -152,12 +203,16 @@ def plan(run: BriefManifest) -> list[dict]:
             a,
             e,
         )
-    for speech, t, _, text in spoken:
+    for speech, t, segment, text in spoken:
         if speech >= duration or t >= duration:
+            continue
+        # Suppress only the replaced cue. Two nearby utterances can refer
+        # to entirely different actions, even in the same screen region.
+        if any(r.request.cue_ms == speech for r in replays):
             continue
         rect, source = _target(run, t, text)
         gap = min((abs(f.t_ms - t) for f in run.frames), default=duration)
-        if _MOTION.search(text):
+        if _MOTION.search(text) or (not segment.low_confidence and replay.priority(text)):
             # Camera movement is a full-screen phenomenon, even if an inferred
             # pointer or a small HUD change happens to fall near the cue.
             if source != "spoken region":
@@ -214,9 +269,9 @@ def plan(run: BriefManifest) -> list[dict]:
     return sorted(selected, key=lambda item: item["anchor_ms"])
 
 
-def render(directory: Path, run: BriefManifest) -> list[dict]:
+def render(directory: Path, run: BriefManifest, replays=()) -> list[dict]:
     """Reuse extracted images across strips, retaining only resized crops in memory."""
-    planned = plan(run)
+    planned = plan(run, replays)
     jobs = {}
     for i, item in enumerate(planned):
         for t in item["times_ms"]:
@@ -242,7 +297,8 @@ def render(directory: Path, run: BriefManifest) -> list[dict]:
         # Collapse identical images, preserving source timestamps for the remaining evidence.
         unique = []
         for t, image in images:
-            if not unique or image.tobytes() != unique[-1][1].tobytes():
+            # Equal samples on either side of a suspected stall show its duration.
+            if "replay" in item or not unique or image.tobytes() != unique[-1][1].tobytes():
                 unique.append((t, image))
         if (
             len(unique) == 1

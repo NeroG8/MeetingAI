@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "meetingai"
-version = "2.1.0"
+version = "2.2.0.dev0"
 description = "Local screen recording evidence for people and coding agents"
 readme = "README.md"
 requires-python = ">=3.10"

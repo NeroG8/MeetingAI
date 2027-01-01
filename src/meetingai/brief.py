@@ -72,13 +72,21 @@ def _highlights(run: BriefManifest, flashes: list[Event]) -> list[str]:
         ]
     for time, target, segment in cues:
         refs = []
+        original = target
+        replay = next((s for s in run.evidence if s.get("replay", {}).get("cue_ms") == time), None)
+        if replay:
+            target = replay["anchor_ms"]
+            refs.append(f"replay `{replay['path']}`")
         if time >= run.video.visual_duration_ms:
             refs.append("audio after video ended")
         else:
             target = min(target, run.video.visual_duration_ms - 1)
-            near = [e for e in flashes if e.start_ms - 300 <= target < e.end_ms + 300]
-            if near:
-                refs.append(min(near, key=lambda e: abs(e.start_ms - target)).id)
+            for at in dict.fromkeys((original, target)):
+                near = [e for e in flashes if e.start_ms - 300 <= at < e.end_ms + 300]
+                if near:
+                    event_id = min(near, key=lambda e: abs(e.start_ms - at)).id
+                    if event_id not in refs:
+                        refs.append(event_id)
             frame = min(run.frames, key=lambda f: abs(f.t_ms - target))
             # A frame being the nearest does not mean it was close to the utterance.
             if abs(frame.t_ms - target) <= 2000:
@@ -280,6 +288,29 @@ def write_brief(directory: Path, run: BriefManifest) -> None:
             label = item["event_id"] or item["source"]
             lines.append(f"- `{item['path']}` · {item['kind']} ({label}) · {times}")
         lines.append("")
+    reviewed = [s for s in run.evidence if "replay" in s]
+    if reviewed:
+        lines.extend(
+            [
+                "## Automatic replay",
+                (
+                    "Check these strips for the relevant action. Timing is estimated. "
+                    "Only selected moments are rechecked, so verify any other cues on the timeline. "
+                    "A pause in the recording alone cannot establish a gameplay bug."
+                ),
+            ]
+        )
+        for item in reviewed:
+            cue = item["replay"]["cue_ms"]
+            origin = f"speech at {tc(cue, 3)}" if cue is not None else "visual cue"
+            start = item["times_ms"][0]
+            end = min(meta.visual_duration_ms, item["times_ms"][-1] + 1)
+            lines.append(
+                f"- `{item['path']}` · {origin} · {item['replay']['reason']} near "
+                f"{tc(item['anchor_ms'], 3)}. For more detail "
+                f"`{cmd} {tc(start, 3)}-{tc(end, 3)} --fps 16 --max-frames 28 --keep-all`"
+            )
+        lines.append("")
     if run.pointers:
         lines.extend(["## Possible pointer stops", "Inferred from pixels. Clicks are unconfirmed."])
         for point in sorted(run.pointers, key=lambda p: p["start_ms"])[:6]:
@@ -371,6 +402,11 @@ def receipt(run: BriefManifest) -> str:
     frame_text = "1 frame" if len(run.frames) == 1 else f"{len(run.frames)} frames"
     lines.append(f"Found:  {frame_text}, {flash_text}, {speech}")
     lines.append(f"Mode:   {run.mode} | optional evidence: {len(run.evidence)}")
+    for item in run.evidence:
+        if "replay" in item:
+            lines.append(
+                f"Replay: {item['path']} ({item['replay']['reason']} near {tc(item['anchor_ms'], 3)})"
+            )
     if run.asr:
         lines.append(
             f"Audio:  track {run.asr.get('audio_track', '?')} ({run.asr.get('device', '?')})"

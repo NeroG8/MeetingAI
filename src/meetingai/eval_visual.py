@@ -215,11 +215,14 @@ def _measure(clip: Clip, path: Path, variant: str) -> dict:
         detections = [e for e in result.events if e.kind == "flash"]
         mode = "deep" if variant == "D" else "standard"
         opts = {} if variant == "A" else {"mode": mode, "max_frames": 0}
-        frames, unchanged = keyframes.select_frames(result, video.visual_duration_ms, [], **opts)
-        times = [f.t_ms for f in frames]
         if variant in ("C", "D"):
             from . import evidence
 
+            reviews = evidence.prepare_replays(video, result, [], mode)
+            opts["replay_times"] = tuple(r.anchor_ms for r in reviews)
+        frames, unchanged = keyframes.select_frames(result, video.visual_duration_ms, [], **opts)
+        times = [f.t_ms for f in frames]
+        if variant in ("C", "D"):
             run = BriefManifest(
                 run_id="00000000",
                 run_dir=str(path.parent),
@@ -239,7 +242,7 @@ def _measure(clip: Clip, path: Path, variant: str) -> dict:
                 mode=mode,
                 pointers=result.pointers,
             )
-            plans = evidence.plan(run)
+            plans = evidence.plan(run, reviews)
     elapsed = round((time.perf_counter() - start) * 1000, 3)
     rows, extra = _score(clip, detections, times, plans)
     return {

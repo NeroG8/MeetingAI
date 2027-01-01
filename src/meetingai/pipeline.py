@@ -15,6 +15,8 @@ from .asr import engine as asr
 from .errors import MeetingAIError
 from .models import SCAN_VERSION, SCHEMA_VERSION, BriefManifest, VideoMeta
 
+RENDER_VERSION = "automatic-replay-1"
+
 
 def _now() -> int:
     return time.perf_counter_ns() // 1_000_000
@@ -216,7 +218,7 @@ def run_brief(
         _unchanged(meta)
         root = store.private_dir(out) if sensitive else store.runs_dir(out)
         request = store.cache_key(
-            keys, meta.path, meta.mtime_ns, no_speech, out is None, mode, max_frames
+            keys, meta.path, meta.mtime_ns, no_speech, out is None, mode, max_frames, RENDER_VERSION
         )
         run_id = request[:8]
         collision = 0
@@ -298,14 +300,17 @@ def run_brief(
                 with _stage(timings, "scan", "Scanning screen changes..."):
                     result = _scan(meta, keys.get("scan"), hits)
             _unchanged(meta)
+            resolved_mode = evidence.resolve_mode(mode, result, segments)
+            with _stage(timings, "replay", "Checking motion cues..."):
+                replays = evidence.prepare_replays(meta, result, segments, resolved_mode)
             with _stage(timings, "keyframes", "Selecting frames..."):
-                resolved_mode = evidence.resolve_mode(mode, result, segments)
                 frames, unchanged = keyframes.select_frames(
                     result,
                     meta.visual_duration_ms,
                     segments,
                     mode=resolved_mode,
                     max_frames=max_frames,
+                    replay_times=tuple(r.anchor_ms for r in replays),
                 )
             # A failed transcription or transient CPU fallback must not reserve
             # the reusable ID. The next invocation should retry cleanly.
@@ -361,7 +366,7 @@ def run_brief(
                         sensitive=sensitive,
                         pointers=getattr(result, "pointers", []),
                     )
-                    run.evidence = evidence.render(pending, run)
+                    run.evidence = evidence.render(pending, run, replays)
                     brief.write_brief(pending, run)
                 _unchanged(meta, fingerprint)
                 _save_stages(keys, hits, result, transcript, details)

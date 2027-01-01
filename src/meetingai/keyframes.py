@@ -10,6 +10,10 @@ from .models import Event, Frame, ScreenState, Segment, UnchangedSpan
 from .scan import ScanResult
 
 MIN_GAIN = 0.25
+ACTION = (
+    r"落地(?!页|方案)|起跳|跳起|跳跃|受击|击中|挥刀|闪避|打击感|撞到|卡了(?:一)?下|顿了(?:一)?下|"
+    r"(?<![a-z])(?:landed|landing(?! page)|jump(?:s|ed|ing)?|dodg(?:e|ed|ing)|froze|hiccup)(?![a-z])"
+)
 MOTION = re.compile(
     r"穿模|动画|动作|抖动|卡顿|掉帧|抽搐|衔接|移到|拖[拽动]|跟着|镜头|视角|摄像机|"
     r"灵敏度|手感|顺滑|平移|转向|转身|跟随|摇晃|晃动|延迟|"
@@ -31,11 +35,14 @@ _CLAUSE = re.compile(
     r"(?P<action>点击|双击|拖动|\bclick\b)",
     re.IGNORECASE,
 )
+REWIND = r"倒回去|回放一下|回看一下|(?<![a-z])(?:rewind|what just happened|replay that)\b"
+PAST = rf"刚才|刚刚|之前|上一步|{REWIND}|(?<![a-z])(?:just now|a second ago|earlier|previously)\b"
+FUTURE = r"接下来|马上|等一下|下一步|待会|(?<![a-z])(?:next|about to|in a second)\b"
 _CUE = re.compile(
-    r"(?P<past>刚才|刚刚|之前|上一步|(?<![a-z])(?:just now|a second ago|earlier|previously)\b)|"
-    r"(?P<future>接下来|马上|等一下|下一步|(?<![a-z])(?:next|about to|in a second)\b)|"
+    rf"(?P<past>{PAST})|"
+    rf"(?P<future>{FUTURE})|"
     r"这里|这儿|那里|那儿|这个|那个|这边|那边|左边|右边|你看|看这|注意|"
-    rf"(?:{MOTION.pattern})|(?:{ALERT.pattern})|"
+    rf"(?:{ACTION})|(?:{MOTION.pattern})|(?:{ALERT.pattern})|"
     r"消失|卡住|问题|不对|改一下|点不动|点击|点一下|双击|按下|"
     r"松开|滑动|滚动|打开|关闭|切换|悬停|鼠标|点了|点完|按了|确认|出现了|"
     r"数值|数字|参数|金额|改成|改为|第[一二三四五六七八九十]+|"
@@ -71,7 +78,7 @@ def _boundaries(text: str) -> list[int]:
     return [*result, len(text)]
 
 
-def _spoken(segments: list[Segment]):
+def _spoken(segments: list[Segment], *, once_per_clause=False):
     """Keep word-level timing even when an expression spans several ASR tokens."""
     for segment in segments:
         parts = ["".join(w.text.lower().split()) for w in segment.words]
@@ -103,7 +110,7 @@ def _spoken(segments: list[Segment]):
                 prev, direction, lo, hi = pending
                 # Coalesce repeated words within a gesture. Keep distinct timed
                 # clauses, even when the speaker switches targets very quickly.
-                if time <= prev or (time - prev < 500 and left < hi):
+                if time <= prev or (left < hi and (once_per_clause or time - prev < 500)):
                     pending = prev, direction, lo, max(hi, right)
                     continue
                 yield prev, segment, direction, segment.text[lo:hi]
@@ -123,13 +130,13 @@ def speech_cues(segments: list[Segment]) -> list[tuple[int, str]]:
 
 
 def contextual_cues(
-    segments: list[Segment], events: list[Event]
+    segments: list[Segment], events: list[Event], *, once_per_clause=False
 ) -> list[tuple[int, int, Segment, str]]:
     """Pair a word time with a visual target and its local clause."""
     flashes = sorted((e for e in events if e.kind == "flash"), key=lambda e: e.start_ms)
     starts = [e.start_ms for e in flashes]
     targets = []
-    for time, segment, direction, clause in _spoken(segments):
+    for time, segment, direction, clause in _spoken(segments, once_per_clause=once_per_clause):
         past, future = direction == "past", direction == "future"
         # A retrospective remark may refer to the last short event, a predictive
         # one to the next. Plain deictic phrases stay near their actual word.
@@ -248,7 +255,11 @@ def _greedy(
 
 
 def _focus_points(
-    scan: ScanResult, stop: int, slots: list[ScreenState], cue_times: list[int]
+    scan: ScanResult,
+    stop: int,
+    slots: list[ScreenState],
+    cue_times: list[int],
+    replay_times: tuple[int, ...] = (),
 ) -> dict[int, tuple[int, int, ScreenState]]:
     """Priority, containing slot, display state, keyed by the exact selected time."""
     starts = [s.start_ms for s in slots]
@@ -276,6 +287,9 @@ def _focus_points(
 
     for t in cue_times:
         add(t, 4)
+    # Preserve the spoken times and prioritize the recovered action separately.
+    for t in replay_times:
+        add(t, 5)
     for e in scan.events:
         if e.kind != "flash" or e.start_ms >= stop:
             continue
@@ -294,6 +308,7 @@ def select_frames(
     *,
     mode: str = "auto",
     max_frames: int = 0,
+    replay_times: tuple[int, ...] = (),
 ) -> tuple[list[Frame], list[UnchangedSpan]]:
     normal = frame_budget(duration_ms)
     budget = {"lite": (normal + 1) // 2, "deep": normal * 2, "inspect": normal * 3}.get(
@@ -305,13 +320,17 @@ def select_frames(
     buckets = [b * duration_ms // count for b in range(count + 1)]
     stop = duration_ms - 1500 if duration_ms > 8000 else duration_ms
     cue_times = sorted(t for _, t, _ in cue_targets(segments, scan.events))
-    if mode in {"deep", "inspect"} and (
-        any(stop <= t < duration_ms for t in cue_times)
-        or any(e.kind == "flash" and e.start_ms >= stop for e in scan.events)
+    if (
+        any(stop <= t < duration_ms for t in replay_times)
+        or mode in {"deep", "inspect"}
+        and (
+            any(stop <= t < duration_ms for t in cue_times)
+            or any(e.kind == "flash" and e.start_ms >= stop for e in scan.events)
+        )
     ):
         stop = duration_ms
     slots = _candidates(scan.states, stop, buckets)
-    focus = _focus_points(scan, stop, slots, cue_times)
+    focus = _focus_points(scan, stop, slots, cue_times, replay_times)
     chosen = {}
     repeated = []
 
