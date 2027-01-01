@@ -92,7 +92,7 @@ def test_trailing_narration_beyond_video_stream_preserved(tmp_path):
     os.utime(video, (old, old))
 
     class TrailingAsr:
-        def transcribe(self, pcm, *, lang, prompt):
+        def transcribe(self, pcm, *, lang):
             return [
                 Segment(1000, 2500, "opening remark"),
                 Segment(5500, 7500, "trailing bug note after video ends"),
@@ -329,7 +329,8 @@ def test_cuda_fallback_uses_installed_model_without_small(monkeypatch):
     monkeypatch.setattr(engine, "installed", lambda name: name == "large-v3-turbo")
     seen = []
 
-    def fake_run_chunks(chunks, model, device, lang, prompt, cache_key, eng):
+    def fake_run_chunks(chunks, model, device, lang, cache_key, eng, alternate):
+        assert alternate is None
         seen.append((model, device))
         if device == "cuda":
             raise RuntimeError("CUDA OOM")
@@ -398,16 +399,6 @@ def test_latest_searches_os_recording_subfolders(monkeypatch, tmp_path):
     lrec.write_bytes(b"456")
     os.utime(rec, (time.time() - 60, time.time() - 60))
     assert config.latest("") == lrec.resolve()
-
-
-def test_terms_truncation_warns_on_stderr(capsys):
-    from meetingai.asr.terms import parse_terms
-
-    capsys.readouterr()
-    long_list = ", ".join(f"Identifier{i}" for i in range(30))
-    result = parse_terms(long_list)
-    err = capsys.readouterr().err
-    assert result and "omitted" in err.lower()
 
 
 def test_extract_frames_steps_back_when_seek_hits_padded_eof(make_video, monkeypatch):

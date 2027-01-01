@@ -3,7 +3,7 @@
 from dataclasses import asdict, dataclass, field
 
 SCHEMA_VERSION = "1.0"
-SCAN_VERSION = "2"
+SCAN_VERSION = "6"
 
 
 @dataclass
@@ -132,6 +132,10 @@ class BriefManifest:
     managed: bool = True
     cached: bool = False
     schema_version: str = SCHEMA_VERSION
+    mode: str = "standard"
+    pointers: list[dict] = field(default_factory=list)
+    evidence: list[dict] = field(default_factory=list)
+    sensitive: bool = False
 
     def to_dict(self) -> dict:
         data = asdict(self)

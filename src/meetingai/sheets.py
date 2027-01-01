@@ -31,7 +31,12 @@ def _label(frame: Frame, flashes: list[Event]) -> str:
 
 
 def render_sheets(
-    directory: Path, video: VideoMeta, frames: list[Frame], events: list[Event]
+    directory: Path,
+    video: VideoMeta,
+    frames: list[Frame],
+    events: list[Event],
+    *,
+    sensitive: bool = False,
 ) -> list[str]:
     ratio = video.height / video.width
     cols = 3 if ratio <= 1 else (4 if ratio < 1.5 else 5)
@@ -45,7 +50,8 @@ def render_sheets(
     except TypeError:  # Pillow 10.0 only has the fixed-size built-in font.
         font = ImageFont.load_default()
 
-    (directory / "frames").mkdir(exist_ok=True, parents=True)
+    if not sensitive:
+        (directory / "frames").mkdir(exist_ok=True, parents=True)
     flashes = [e for e in events if e.kind == "flash"]
     sheets = []
     images = media.extract_frames(video, [frame.t_ms for frame in frames])
@@ -59,7 +65,8 @@ def render_sheets(
         x, y = (slot % cols) * pitch + 4, (slot // cols) * row + 4
         draw.rectangle((x, y, x + width - 1, y + header - 1), fill="#202a39")
         draw.text((x + 6, y + 3), _label(frame, flashes), font=font, fill="#ffdb57")
-        _save(directory / frame.path, image, 92)
+        if not sensitive:
+            _save(directory / frame.path, image, 92)
         image.thumbnail((width, height), Image.Resampling.LANCZOS)
         sheet.paste(
             image, (x + (width - image.width) // 2, y + header + (height - image.height) // 2)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -26,7 +27,7 @@ MODELS = ("large-v3-turbo", "small", "base", "tiny")
 
 
 class AsrEngine(Protocol):
-    def transcribe(self, pcm: np.ndarray, *, lang: str, prompt: str) -> tuple[list[Segment], str]:
+    def transcribe(self, pcm: np.ndarray, *, lang: str) -> tuple[list[Segment], str]:
         """Return chunk-relative timestamps and detected language(s)."""
         ...
 
@@ -43,6 +44,7 @@ class AsrResult:
     device: str
     compute_type: str
     fallback_reason: str = ""
+    review: dict | None = None
 
     @classmethod
     def from_dict(cls, data: dict) -> AsrResult:
@@ -120,8 +122,14 @@ class _Remote:
     def __init__(self, process: subprocess.Popen):
         self.process = process
 
-    def transcribe(self, pcm: np.ndarray, *, lang: str, prompt: str) -> tuple[list[Segment], str]:
-        header = {"samples": len(pcm), "lang": lang, "prompt": prompt}
+    def transcribe(self, pcm: np.ndarray, *, lang: str) -> tuple[list[Segment], str]:
+        return self._send(pcm, lang, False)
+
+    def review(self, pcm: np.ndarray, *, lang: str) -> list[Segment]:
+        return self._send(pcm, lang, True)[0]
+
+    def _send(self, pcm, lang, review):
+        header = {"samples": len(pcm), "lang": lang, "review": review}
         try:
             self.process.stdin.write(json.dumps(header).encode("ascii") + b"\n")
             self.process.stdin.write(np.ascontiguousarray(pcm, dtype=np.float32).tobytes())
@@ -181,9 +189,14 @@ def _shift(segment: Segment, offset_ms: int) -> Segment:
     return replace(shifted(segment), words=[shifted(w) for w in segment.words])
 
 
-def _checkpoint(path: Path, model: str, device: str) -> AsrResult | None:
+def _checkpoint(path: Path, model: str, device: str, pcm_digest: str) -> AsrResult | None:
     data = store.read_json(path)
-    if data and data.get("model") == model and data.get("device") == device:
+    if (
+        data
+        and data.get("model") == model
+        and data.get("device") == device
+        and data.pop("pcm_digest", None) == pcm_digest
+    ):
         try:
             return AsrResult.from_dict(data)
         except (KeyError, TypeError, ValueError):
@@ -191,37 +204,102 @@ def _checkpoint(path: Path, model: str, device: str) -> AsrResult | None:
     return None
 
 
+Alternate = Callable[[], tuple[int, np.ndarray] | None]
+
+
+def _active_samples(pcm: np.ndarray) -> int:
+    """Count 20 ms blocks above -50 dBFS. Audio activity is not proof of speech."""
+    frames = pcm[: len(pcm) // 320 * 320].reshape(-1, 320)
+    power = np.einsum("ij,ij->i", frames, frames) / 320
+    return int(np.count_nonzero(power > 1e-5)) * 320
+
+
+def _review_empty(engine, best, active, lang, alternate):
+    _, pcm, offset, detected = best
+    check = {
+        "active_ms": active // 16,
+        "alternate_track": None,
+        "candidates": [],
+        "outcome": "unavailable",
+    }
+    if not callable(getattr(engine, "review", None)):
+        return check
+    if alternate:
+        try:
+            other = alternate()
+        except (OSError, RuntimeError, ValueError):
+            other = None
+        if other is not None:
+            check["alternate_track"], pcm = other
+            offset, detected = 0, ""
+    language = detected if lang == "auto" and detected else lang
+    try:
+        hits = engine.review(pcm, lang=language)
+    except (RuntimeError, OSError, ValueError, MeetingAIError):
+        check["outcome"] = "failed"
+        return check
+    # A small diagnostic sample cannot stand in for a transcript. Keep it out of
+    # downstream cue extraction, timeline actions and first-pass language claims.
+    check["candidates"] = [
+        {
+            "start_ms": s.start_ms + offset,
+            "end_ms": s.end_ms + offset,
+            "text": s.text[:220],
+            "low_confidence": True,
+        }
+        for s in hits[:4]
+    ]
+    check["outcome"] = "tentative" if hits else "unconfirmed"
+    return check
+
+
 def _run_chunks(
     chunks: Iterable[np.ndarray],
     model: str,
     device: str,
     lang: str,
-    prompt: str,
     cache_key: str | None,
     engine: AsrEngine | None,
+    alternate: Alternate | None = None,
 ) -> AsrResult:
     result = AsrResult([], "", model, device, precision(device))
     languages = []
     directory = config.home() / "stages" / "asr" / f"{cache_key}.chunks" if cache_key else None
     offset_samples = 0
+    active = 0
+    best = None
     with ExitStack() as stack:
         for index, pcm in enumerate(chunks):
             save_checkpoint = directory is not None and (index > 0 or len(pcm) >= CHUNK_SAMPLES)
             path = directory / f"{index:06d}.json" if save_checkpoint else None
-            chunk = _checkpoint(path, model, device) if path else None
+            # A force-killed process cannot perform the final video validation. Bind
+            # each resumable result to the decoded audio it actually saw.
+            digest = hashlib.sha256(np.ascontiguousarray(pcm)).hexdigest() if path else ""
+            chunk = _checkpoint(path, model, device, digest) if path else None
             if chunk is None:
                 if engine is None:
                     engine = stack.enter_context(worker(model, device))
-                segments, language = engine.transcribe(pcm, lang=lang, prompt=prompt)
+                segments, language = engine.transcribe(pcm, lang=lang)
                 chunk = AsrResult(segments, language, model, device, result.compute_type)
                 if path:
-                    store.atomic_json(path, asdict(chunk))
+                    store.atomic_json(path, {**asdict(chunk), "pcm_digest": digest})
             if chunk.segments:
+                best = None
                 languages.extend(chunk.language.split("+"))
                 result.segments.extend(
                     _shift(seg, offset_samples * 1000 // RATE) for seg in chunk.segments
                 )
+            elif not result.segments:
+                activity = _active_samples(pcm)
+                active += activity
+                if activity and (best is None or activity > best[0]):
+                    best = (activity, pcm, offset_samples // 16, chunk.language)
             offset_samples += len(pcm)
+        # Fire at most once, after the entire first pass, including resumed chunks.
+        if best is not None and active >= RATE and not result.segments:
+            if engine is None:
+                engine = stack.enter_context(worker(model, device))
+            result.review = _review_empty(engine, best, active, lang, alternate)
     result.language = "+".join(dict.fromkeys(languages))
     return result
 
@@ -231,9 +309,9 @@ def transcribe_stream(
     *,
     model: str = "auto",
     lang: str = "auto",
-    prompt: str = "",
     cache_key: str | None = None,
     engine: AsrEngine | None = None,
+    alternate: Alternate | None = None,
 ) -> AsrResult:
     if engine is not None:
         return _run_chunks(
@@ -241,13 +319,13 @@ def transcribe_stream(
             "small" if model == "auto" else model,
             "cpu",
             lang,
-            prompt,
             cache_key,
             engine,
+            alternate,
         )
     name, device = resolve(model)
     try:
-        return _run_chunks(chunk_factory(), name, device, lang, prompt, cache_key, None)
+        return _run_chunks(chunk_factory(), name, device, lang, cache_key, None, alternate)
     except AudioDecodeError:
         raise
     except RuntimeError as exc:
@@ -262,7 +340,9 @@ def transcribe_stream(
         reason = f"CUDA failed ({exc}). Retrying on CPU with {fallback_model}/int8."
         print(reason, file=sys.stderr, flush=True)
     try:
-        result = _run_chunks(chunk_factory(), fallback_model, "cpu", lang, prompt, cache_key, None)
+        result = _run_chunks(
+            chunk_factory(), fallback_model, "cpu", lang, cache_key, None, alternate
+        )
     except MeetingAIError as exc:
         if exc.code == "model_missing":
             raise RuntimeError(f"{reason} {exc.message}") from exc
@@ -276,9 +356,9 @@ def transcribe(
     *,
     model: str = "auto",
     lang: str = "auto",
-    prompt: str = "",
     cache_key: str | None = None,
     engine: AsrEngine | None = None,
+    alternate: Alternate | None = None,
 ) -> AsrResult:
     if callable(pcm):
         chunk_factory = pcm
@@ -289,5 +369,10 @@ def transcribe(
                 yield pcm[start : start + CHUNK_SAMPLES]
 
     return transcribe_stream(
-        chunk_factory, model=model, lang=lang, prompt=prompt, cache_key=cache_key, engine=engine
+        chunk_factory,
+        model=model,
+        lang=lang,
+        cache_key=cache_key,
+        engine=engine,
+        alternate=alternate,
     )

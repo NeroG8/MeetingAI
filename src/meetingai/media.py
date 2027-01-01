@@ -8,10 +8,12 @@ import shutil
 import subprocess
 import sys
 import time
+from collections import deque
 from collections.abc import Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
-from itertools import pairwise
+from itertools import chain, groupby, pairwise
 from pathlib import Path
 
 import numpy as np
@@ -339,8 +341,90 @@ def _activity(samples: np.ndarray) -> float:
     return float(np.log1p(power[power > 1e-5] * 1e5).sum())
 
 
+def _track_sample(video: VideoMeta, track: AudioTrackInfo) -> np.ndarray:
+    """Bound the speech comparison to 36 seconds per audio stream."""
+    start = max(0, track.start_ms) / 1000
+    length = max(0, track.end_ms / 1000 - start)
+    starts = [start] if length <= 36 else [start, start + (length - 12) / 2, start + length - 12]
+    blocks = []
+    for pos in starts:
+        args = [
+            *_ffmpeg(),
+            "-ss",
+            str(pos),
+            "-i",
+            video.path,
+            "-t",
+            "36" if length <= 36 else "12",
+            "-map",
+            f"0:a:{track.index}",
+            "-ac",
+            "1",
+            "-ar",
+            "16000",
+            "-f",
+            "s16le",
+            "pipe:1",
+        ]
+        res = subprocess.run(args, capture_output=True, check=False)
+        if not res.returncode and res.stdout:
+            blocks.append(np.frombuffer(res.stdout, dtype="<i2"))
+    return np.concatenate(blocks) if blocks else np.empty(0, dtype="<i2")
+
+
+def _voice_scores(samples: list[np.ndarray]) -> list[int] | None:
+    """Run bundled Silero in a disposable process, with no network or extra weights."""
+    from .asr import cuda
+
+    try:
+        proc = subprocess.run(
+            cuda.worker_command(["voice"]),
+            env=cuda.worker_env(),
+            input=b"".join(len(s).to_bytes(4, "little") + s.tobytes() for s in samples),
+            capture_output=True,
+            check=False,
+            timeout=35,
+        )
+        if not proc.returncode:
+            scores = json.loads(proc.stdout)
+            if len(scores) == len(samples) and all(isinstance(x, int) for x in scores):
+                return scores
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass
+    return None
+
+
+def alternate_speech_sample(video: VideoMeta, selected: int) -> tuple[int, np.ndarray] | None:
+    """Consider up to two other tracks only after a failed automatic selection.
+
+    Bound the check to the first 30 seconds of each. Unlike a concatenated
+    multi-seek sample, these offsets are directly usable in a tentative excerpt.
+    """
+    samples = {}
+    others = [a.index for a in video.audio_tracks if a.index != selected]
+    for index in others[:2]:
+        stream = iter_audio_chunks(video, index, chunk_samples=30 * 16000)
+        try:
+            pcm = next(stream, None)
+            if pcm is not None and pcm.size:
+                samples[index] = pcm
+        except AudioDecodeError:
+            continue
+        finally:
+            stream.close()
+    if not samples:
+        return None
+    scores = _voice_scores(
+        [(pcm * 32768).clip(-32768, 32767).astype("<i2") for pcm in samples.values()]
+    )
+    if scores and max(scores) >= 8000:
+        index = list(samples)[scores.index(max(scores))]
+        return index, samples[index]
+    return None
+
+
 def select_audio_track(video: VideoMeta, track: str = "auto") -> int:
-    """Choose the audio track index in O(1) memory by streaming short windows."""
+    """Prefer speech over energy when multiple audio tracks are present."""
     if track != "auto":
         if not str(track).isdecimal() or not 0 <= int(track) < len(video.audio_tracks):
             raise MeetingAIError("invalid_args", f"Unknown audio track: {track}.")
@@ -349,6 +433,13 @@ def select_audio_track(video: VideoMeta, track: str = "auto") -> int:
         raise AudioDecodeError("audio decode failed")
     if len(video.audio_tracks) == 1:
         return video.audio_tracks[0].index
+    samples = {t.index: _track_sample(video, t) for t in video.audio_tracks}
+    active = {i: s for i, s in samples.items() if s.size and np.any(s)}
+    if active:
+        speech = _voice_scores(list(active.values()))
+        if speech is not None and max(speech) > 0:
+            return list(active)[speech.index(max(speech))]
+    # No reliable voiced excerpt: retain the activity fallback for sparse or damaged tracks.
     best_index: int | None = None
     best_score = -1.0
     for info in video.audio_tracks:
@@ -446,10 +537,10 @@ def gray_frames(video: VideoMeta, fps: int) -> Iterator[np.ndarray]:
     raise _unreadable(Path(video.path))
 
 
-def _batches(times_ms: Iterable[int]) -> Iterator[list[int]]:
+def _batches(times_ms: Iterable[int], limit: int = 96) -> Iterator[list[int]]:
     batch = []
     for t in times_ms:
-        if batch and (t < batch[-1] or t - batch[-1] > 5000 or len(batch) >= 96):
+        if batch and (t < batch[-1] or t - batch[-1] > 5000 or len(batch) >= limit):
             yield batch
             batch = []
         batch.append(t)
@@ -462,8 +553,12 @@ def _extract_batch(
     batch: list[int],
     seek: int,
     preview_box: tuple[int, int, int, int] | None,
+    *,
+    threads: int = 0,
 ) -> list[Image.Image]:
     args = ["-copyts", "-start_at_zero"]
+    if threads:
+        args += ["-threads", str(threads), "-filter_threads", "1"]
     if seek:
         args += ["-ss", str(seek), "-noaccurate_seek"]
     expr = "+".join(f"gt(PTS,{t * 1000})" for t in batch)
@@ -479,6 +574,8 @@ def _extract_batch(
         filters += f",crop={right - x}:{bottom - y}:{x}:{y}:exact=1,scale=96:54:flags=area"
         size = 96, 54
     args += ["-i", video.path, "-map", "0:V:0", "-vf", filters, "-frames:v", str(len(batch))]
+    if threads:
+        args += ["-threads", "1"]
     return [
         Image.frombytes("RGB", size, data)
         for data in _raw(video, args, "rgb24", size[0] * size[1] * 3)
@@ -516,6 +613,55 @@ def _last_frame(
     return None
 
 
+def _seek_frames(
+    video: VideoMeta,
+    batch: list[int],
+    preview_box: tuple[int, int, int, int] | None,
+    threads: int = 0,
+) -> list[Image.Image]:
+    # Preserve preroll for VFR. Older FFmpeg can hit immediate EOF on padded
+    # containers, so retry further back before filling from the real last frame.
+    base = batch[0] // 1000
+    for seek in dict.fromkeys((base, max(0, base - 15))):
+        if threads:
+            images = _extract_batch(video, batch, seek, preview_box, threads=threads)
+        else:
+            images = _extract_batch(video, batch, seek, preview_box)
+        if len(images) >= len(batch):
+            return images[: len(batch)]
+    tail = _last_frame(video, preview_box)
+    if tail is None and not images:
+        raise _unreadable(Path(video.path))
+    fill = tail or images[-1]
+    while len(images) < len(batch):
+        images.append(fill.copy())
+    return images
+
+
+def _sparse_frames(
+    video: VideoMeta, batches: Iterator[list[int]], workers: int, threads: int
+) -> Iterator[Image.Image]:
+    first = next(batches)
+    second = next(batches, None)
+    if second is None:
+        yield from _seek_frames(video, first, None)
+        return
+    # executor.map eagerly submits every job on Python 3.10. Bound both the
+    # outstanding work and decoded frames, preserving input order and errors.
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        pending = deque()
+        try:
+            for batch in chain((first, second), batches):
+                pending.append(pool.submit(_seek_frames, video, batch, None, threads))
+                if len(pending) == workers:
+                    yield from pending.popleft().result()
+            while pending:
+                yield from pending.popleft().result()
+        finally:
+            for future in pending:
+                future.cancel()
+
+
 def extract_frames(
     video: VideoMeta,
     times_ms: Iterable[int],
@@ -525,24 +671,17 @@ def extract_frames(
     """Sample the last displayed frame at each requested time, including on VFR."""
     max_t = max(0, video.visual_duration_ms - 1)
     clamped = (min(max(0, t), max_t) for t in times_ms)
-    for batch in _batches(clamped):
-        # Seek to the previous keyframe and keep the preroll. Remap PTS to the
-        # number of requested timestamps already passed. Then fps=1 retains the
-        # last source frame for each slot, duplicating it across gaps as needed.
-        base_seek = batch[0] // 1000
-        # Older FFmpeg releases (e.g. 6.x) can hit immediate EOF when a container's
-        # padded duration pushes -ss or setpts past the final video packet.
-        seeks = list(dict.fromkeys([base_seek, max(0, base_seek - 15)]))
-        images: list[Image.Image] = []
-        for seek in seeks:
-            images = _extract_batch(video, batch, seek, preview_box)
-            if len(images) >= len(batch):
-                break
-        if len(images) < len(batch):
-            tail = _last_frame(video, preview_box)
-            if tail is None and not images:
-                raise _unreadable(Path(video.path))
-            fill = tail or images[-1]
-            while len(images) < len(batch):
-                images.append(fill.copy())
-        yield from images[: len(batch)]
+    # PIL RGB takes four bytes per pixel. Budget ~128 MiB for decoded images
+    # (separate from the codec's working set). 4K+ stays serial with smaller batches.
+    capacity = max(1, (128 << 20) // (video.width * video.height * 4))
+    limit = 96 if preview_box is not None else min(96, capacity)
+    cores = os.cpu_count() or 1
+    workers = min(4, cores // 2, capacity // 4)
+    parallel = workers >= 2 and preview_box is None and video.visual_duration_ms > 10_000
+    for sparse, group in groupby(_batches(clamped, limit), lambda b: parallel and len(b) <= 3):
+        if sparse:
+            threads = min(4, cores // workers)
+            yield from _sparse_frames(video, group, workers, threads)
+        else:
+            for batch in group:
+                yield from _seek_frames(video, batch, preview_box)

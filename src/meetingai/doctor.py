@@ -103,7 +103,7 @@ def _smoke(model: str, device: str) -> None:
     print(f"Testing {model} on {device}...", file=sys.stderr, flush=True)
     with engine.worker(model, device, smoke=True) as remote:
         # VAD is off for this check so silence still exercises the decoder.
-        remote.transcribe(np.zeros(engine.RATE, np.float32), lang="en", prompt="")
+        remote.transcribe(np.zeros(engine.RATE, np.float32), lang="en")
 
 
 def setup(*, model: str = "auto", device: str = "auto", no_smoke: bool = False) -> dict:

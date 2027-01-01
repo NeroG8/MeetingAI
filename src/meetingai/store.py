@@ -21,10 +21,11 @@ MIB = 1024 * 1024
 MAX_BYTES = 5_000_000_000
 MAX_AGE = 14 * 86400
 RUN_ID = re.compile("[0-9a-f]{8}")
+PRIVATE_ID = re.compile("p-[0-9a-f]{16}")
 STAGE_KEY = re.compile("[0-9a-f]{24}-[0-9a-f]{16}")
 
 
-PENDING_DIR = re.compile(r"\.pending-(?:([0-9a-f]{24})-)?[A-Za-z0-9_-]+")
+PENDING_DIR = re.compile(r"\.pending-([0-9a-f]{24})-[A-Za-z0-9_-]+")
 MODEL_OWNER_FILE = ".meetingai-owned"
 
 
@@ -127,8 +128,43 @@ def runs_dir(out: Path | None = None) -> Path:
     return runs
 
 
+def private_dir(out: Path | None = None) -> Path:
+    """Private outputs have no global index and are never subject to auto-pruning."""
+    parent = Path(out).expanduser().resolve() if out else home()
+    root = parent / "private"
+    if not _direct_child(root):
+        raise MeetingAIError("invalid_args", "The private output directory must not be redirected.")
+    return root
+
+
+@contextmanager
+def run_lock(run: Path, manifest: dict, *, wait: bool = True):
+    """Coordinate private look/clear without recording the video fingerprint or PID."""
+    if not manifest.get("sensitive"):
+        with video_lock(manifest["fingerprint"], wait=wait) as locked:
+            yield locked
+        return
+    if not PRIVATE_ID.fullmatch(run.name) or run.name != manifest.get("run_id"):
+        raise MeetingAIError("invalid_args", "Invalid private run ID.")
+    # Keep the lock outside the deletable run (Windows disallows deleting open files).
+    # No per-run data is written. Only private look/clear operations use this lock.
+    guard = run.parent / ".meetingai-private.lock"
+    if not _direct_child(guard):
+        raise MeetingAIError("invalid_args", "Invalid private lock path.")
+    with guard.open("a+b") as stream:
+        while not _try_lock(stream):
+            if not wait:
+                yield False
+                return
+            time.sleep(0.1)
+        yield True
+
+
 def resolve_run(run_or_dir: str) -> Path:
-    path = runs_dir() / run_or_dir if RUN_ID.fullmatch(run_or_dir) else Path(run_or_dir)
+    if PRIVATE_ID.fullmatch(run_or_dir):
+        path = private_dir() / run_or_dir
+    else:
+        path = runs_dir() / run_or_dir if RUN_ID.fullmatch(run_or_dir) else Path(run_or_dir)
     if not (path / "manifest.json").is_file():
         raise MeetingAIError(
             "target_not_found", f"Run not found: {run_or_dir}", "meetingai cache list"
@@ -152,6 +188,30 @@ def publish(directory: Path, fingerprint: str | None = None):
 def _direct_child(path: Path) -> bool:
     # Avoid traversing symlinks or Windows junctions while reclaiming space.
     return path.resolve() == path.absolute()
+
+
+def _clear_private(run_id: str) -> dict:
+    """Accept exactly one owned private run ID, never a path or a wildcard."""
+    run = private_dir() / run_id
+    marker = run / "manifest.json"
+    if not run.is_dir() or not _direct_child(run) or not _direct_child(marker):
+        raise MeetingAIError("target_not_found", f"Private run not found: {run_id}")
+    manifest = read_json(marker)
+    if (
+        not manifest
+        or manifest.get("sensitive") is not True
+        or manifest.get("managed") is not False
+        or manifest.get("run_id") != run_id
+        or manifest.get("run_dir") != str(run)
+    ):
+        raise MeetingAIError("target_not_found", f"Private run not found: {run_id}")
+    with run_lock(run, manifest, wait=False) as locked:
+        if not locked:
+            return {"removed": [], "skipped": [run_id], "models_cleared": False}
+        if not _direct_child(run) or not _direct_child(marker) or read_json(marker) != manifest:
+            raise MeetingAIError("target_not_found", f"Private run changed: {run_id}")
+        shutil.rmtree(run)
+    return {"removed": [run_id], "skipped": [], "models_cleared": False}
 
 
 def _size(path: Path) -> int:
@@ -213,9 +273,21 @@ OWNED_MODEL_DIRS = ("large-v3-turbo", "small", "base", "tiny")
 def _active_stage_keys_for_fp(fp24: str) -> set[str]:
     """Re-read surviving run manifests inside the video lock to avoid TOCTOU deletion."""
     keys: set[str] = set()
-    for row in list_runs():
-        if row["fingerprint"].startswith(fp24):
-            keys.update(row["stage_keys"].values())
+    root = runs_dir()
+    if not root.is_dir() or not _direct_child(root):
+        return keys
+    # A reference check needs no recursive JPEG size walk through every other run.
+    for run in root.iterdir():
+        if not RUN_ID.fullmatch(run.name) or not run.is_dir() or not _direct_child(run):
+            continue
+        data = read_json(run / "manifest.json") or {}
+        stages = data.get("stage_keys")
+        if (
+            data.get("run_id") == run.name
+            and str(data.get("fingerprint", "")).startswith(fp24)
+            and isinstance(stages, dict)
+        ):
+            keys.update(k for k in stages.values() if isinstance(k, str))
     return keys
 
 
@@ -229,6 +301,14 @@ def _clear_orphans(protected: set[str], *, older_than: int | None = None) -> Non
                 continue
             if path.stem in protected:
                 continue
+            # Do not acquire locks or enumerate every run for a fresh checkpoint.
+            # Repeat the age check inside the lock if cleanup is actually due.
+            if older_than is not None:
+                try:
+                    if time.time() - path.stat().st_mtime <= older_than:
+                        continue
+                except FileNotFoundError:
+                    continue
             fp24 = path.stem[:24]
             with video_lock(fp24, wait=False) as locked:
                 if not locked:
@@ -254,11 +334,12 @@ def _clear_owned_models() -> bool:
         target = models / name
         if not target.is_dir() or not _direct_child(target):
             continue
-        owner = read_json(target / MODEL_OWNER_FILE)
-        is_owned = (owner and owner.get("managed_by") == "meetingai") or (
-            target / ".installing"
-        ).is_file()
-        if is_owned:
+        # An in-progress marker is neither ownership proof nor permission to race setup.
+        marker = target / MODEL_OWNER_FILE
+        if (target / ".installing").exists() or not _direct_child(marker):
+            continue
+        owner = read_json(marker)
+        if owner and owner.get("managed_by") == "meetingai" and owner.get("model") == name:
             shutil.rmtree(target)
             cleared = True
     default_file = models / "default.json"
@@ -284,18 +365,14 @@ def _clear_abandoned_staging(*, older_than: int | None = None) -> None:
         match = PENDING_DIR.fullmatch(path.name)
         if not match or not path.is_dir() or not _direct_child(path):
             continue
-        owner_fp = match.group(1)
-        if owner_fp:
-            with video_lock(owner_fp, wait=False) as locked:
-                if (
-                    locked
-                    and path.is_dir()
-                    and _direct_child(path)
-                    and (older_than is None or now - path.stat().st_mtime > older_than)
-                ):
-                    shutil.rmtree(path, ignore_errors=True)
-        elif older_than is None or now - path.stat().st_mtime > older_than:
-            shutil.rmtree(path, ignore_errors=True)
+        with video_lock(match.group(1), wait=False) as locked:
+            if (
+                locked
+                and path.is_dir()
+                and _direct_child(path)
+                and (older_than is None or now - path.stat().st_mtime > older_than)
+            ):
+                shutil.rmtree(path, ignore_errors=True)
 
 
 def clear_runs(
@@ -306,17 +383,23 @@ def clear_runs(
     include_models: bool = False,
     automatic: bool = False,
 ) -> dict:
-    """Remove managed runs. Only an explicit request can touch stages or models."""
+    """Private results are excluded from all broad cleanup operations."""
+    if run_id and PRIVATE_ID.fullmatch(run_id):
+        if all_runs or automatic or older_than is not None or include_models:
+            raise MeetingAIError("invalid_args", "Clear a private run by its ID alone.")
+        return _clear_private(run_id)
     rows = list_runs()
-    if run_id and not any(row["run_id"] == run_id for row in rows):
+    if run_id and not any(row["run_id"] == run_id and row["managed"] for row in rows):
         raise MeetingAIError("target_not_found", f"Run not found: {run_id}", "meetingai cache list")
     total = sum(row["bytes"] for row in rows if row["managed"])
     now = time.time()
     removed, skipped = [], []
     for row in rows:
+        if not row["managed"]:
+            continue
         age = now - row["modified"]
         if automatic:
-            if not row["managed"] or (age <= MAX_AGE and total <= MAX_BYTES):
+            if age <= MAX_AGE and total <= MAX_BYTES:
                 continue
         elif not (
             all_runs or run_id == row["run_id"] or (older_than is not None and age > older_than)
@@ -329,6 +412,14 @@ def clear_runs(
             path = Path(row["path"])
             if not path.is_dir() or not _direct_child(path):
                 continue
+            current = read_json(path / "manifest.json") or {}
+            if (
+                current.get("run_id") != row["run_id"]
+                or current.get("fingerprint") != row["fingerprint"]
+                or not current.get("managed", True)
+            ):
+                skipped.append(row["run_id"])
+                continue
             # Rename to a .pending-* directory before deletion so an interrupted
             # Windows rmtree (e.g. locked image file) is still tracked for cleanup.
             trash = path.parent / f".pending-{row['fingerprint'][:24]}-del-{row['run_id']}"
@@ -340,14 +431,15 @@ def clear_runs(
             removed.append(row["run_id"])
             total -= row["bytes"]
             if not automatic and not all_runs:
-                shared = {
-                    key
-                    for other in rows
-                    if other["run_id"] not in removed
-                    for key in other["stage_keys"].values()
-                }
+                # A new run may have been committed since the pre-lock snapshot.
+                shared = _active_stage_keys_for_fp(row["fingerprint"][:24])
                 for name, key in row["stage_keys"].items():
-                    if name in ("scan", "asr") and STAGE_KEY.fullmatch(key) and key not in shared:
+                    if (
+                        name in ("scan", "asr")
+                        and STAGE_KEY.fullmatch(key)
+                        and key.startswith(row["fingerprint"][:24] + "-")
+                        and key not in shared
+                    ):
                         stage = home() / "stages" / name / key
                         _remove_stage(stage.with_suffix(".json"))
                         if name == "asr":

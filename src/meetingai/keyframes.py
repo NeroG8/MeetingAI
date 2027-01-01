@@ -1,51 +1,156 @@
 """Time coverage first, then greedy selection for additional visual evidence."""
 
 import re
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from itertools import pairwise
 
 import numpy as np
 
-from .models import Frame, ScreenState, Segment, UnchangedSpan
+from .models import Event, Frame, ScreenState, Segment, UnchangedSpan
 from .scan import ScanResult
 
 MIN_GAIN = 0.25
+MOTION = re.compile(
+    r"穿模|动画|动作|抖动|卡顿|掉帧|抽搐|衔接|移到|拖[拽动]|跟着|镜头|视角|摄像机|"
+    r"灵敏度|手感|顺滑|平移|转向|转身|跟随|摇晃|晃动|延迟|"
+    r"(?<![a-z])(?:stutter\w*|motion|animat\w*|clipping|jitter\w*|drag(?:s|ged|ging)?|"
+    r"camera|panning|sensitivity|lag(?:gy)?|frame drops?)(?![a-z])",
+    re.IGNORECASE,
+)
+ALERT = re.compile(
+    r"报错|错误|异常|闪|弹[出窗]|提示框|警告|(?<![a-z])(?:errors?|warning|flash\w*|"
+    r"pop[ -]?up|toast|failed)(?![a-z])",
+    re.IGNORECASE,
+)
+REGION = re.compile(
+    r"右上|左上|右下|左下|中间|中央|(?<![a-z])(?:(?:top|bottom)[ -](?:left|right)|center)(?![a-z])",
+    re.IGNORECASE,
+)
+_CLAUSE = re.compile(
+    r"[，。！？；;!?]|(?<!\d)[.,]|[.,](?!\d)|然后|接着|再(?=次?点击|按|拖)|\bthen\b|"
+    r"(?P<action>点击|双击|拖动|\bclick\b)",
+    re.IGNORECASE,
+)
 _CUE = re.compile(
-    r"这里|这儿|你看|看这|注意|报错|错误|异常|闪了|闪现|弹出|消失|卡住|问题|不对|改一下|点不动|"
-    r"(?<![a-z0-9_])(?:here|there|look|notice|see this|watch|error|warning|failed|"
-    r"flash(?:ed)?|pop[ -]?up)(?![a-z0-9_])",
+    r"(?P<past>刚才|刚刚|之前|上一步|(?<![a-z])(?:just now|a second ago|earlier|previously)\b)|"
+    r"(?P<future>接下来|马上|等一下|下一步|(?<![a-z])(?:next|about to|in a second)\b)|"
+    r"这里|这儿|那里|那儿|这个|那个|这边|那边|左边|右边|你看|看这|注意|"
+    rf"(?:{MOTION.pattern})|(?:{ALERT.pattern})|"
+    r"消失|卡住|问题|不对|改一下|点不动|点击|点一下|双击|按下|"
+    r"松开|滑动|滚动|打开|关闭|切换|悬停|鼠标|点了|点完|按了|确认|出现了|"
+    r"数值|数字|参数|金额|改成|改为|第[一二三四五六七八九十]+|"
+    r"(?<![a-z0-9_])(?:here|there|look|notice|see this|watch|check|"
+    r"click(?:ed|ing)?|scroll(?:ed|ing)?|press(?:ed|ing)?|hover|cursor|"
+    r"value|number|counter|\d+(?:,\d{3})*(?:\.\d+)?%?)(?![a-z0-9_])",
     re.IGNORECASE,
 )
 
 
-def speech_cue_segments(segments: list[Segment]) -> list[tuple[int, Segment]]:
-    """Locate the first pointing phrase in each utterance, retaining segment metadata."""
-    cues = []
+def _boundaries(text: str) -> list[int]:
+    edges = [0]
+    action = False
+    for match in _CLAUSE.finditer(text):
+        if match.lastgroup == "action":
+            if action:
+                edges.append(match.start())
+            action = True
+        else:
+            edges.append(match.end())
+            action = False
+    edges.append(len(text))
+    # Keep lead-ins and trailing descriptions with their action. In particular,
+    # a location like "bottom right" can stand alone on either side of a comma.
+    actions = [(a, b) for a, b in pairwise(edges) if _CUE.search(text, a, b)]
+    result = [0]
+    for (a, b), (c, d) in pairwise(actions):
+        between = text[b:c]
+        attach_left = REGION.search(text[c:d]) or re.match(
+            r"\s*(?:在|位于|at\b|in\b)", between, re.IGNORECASE
+        )
+        result.append(c if attach_left and not REGION.search(text[a:b]) else b)
+    return [*result, len(text)]
+
+
+def _spoken(segments: list[Segment]):
+    """Keep word-level timing even when an expression spans several ASR tokens."""
     for segment in segments:
-        match = _CUE.search(segment.text)
-        if not match:
+        parts = ["".join(w.text.lower().split()) for w in segment.words]
+        joined = "".join(parts)
+        positions = [w.start_ms for w, part in zip(segment.words, parts) for _ in part]
+        if not positions:
+            # A single timestamp can still describe several clauses. Do not
+            # discard the actual action after a lead-in such as "look here,".
+            if match := _CUE.search(segment.text):
+                yield segment.start_ms, segment, match.lastgroup, segment.text
             continue
-        time = segment.start_ms
-        if segment.words:
+        # Keep the original segment for quoting, but use only this action's words
+        # to determine where to crop. ASR often groups several instructions.
+        boundaries = _boundaries(segment.text)
+        pending = None
+        cursor = 0
+        for match in _CUE.finditer(segment.text):
             phrase = "".join(match[0].lower().split())
-            parts = ["".join(w.text.lower().split()) for w in segment.words]
-            joined = "".join(parts)
             offset = len("".join(segment.text[: match.start()].split()))
             if not joined.startswith(phrase, offset):
-                offset = joined.find(phrase)
+                offset = joined.find(phrase, cursor)
+            time = pending[0] if pending else segment.start_ms
             if offset >= 0:
-                for word, part in zip(segment.words, parts):
-                    if offset < len(part):
-                        time = word.start_ms
-                        break
-                    offset -= len(part)
-        cues.append((time, segment))
-    return cues
+                time = positions[offset]
+                cursor = offset + len(phrase)
+            i = bisect_right(boundaries, match.start())
+            left, right = boundaries[i - 1], boundaries[i]
+            if pending:
+                prev, direction, lo, hi = pending
+                # Coalesce repeated words within a gesture. Keep distinct timed
+                # clauses, even when the speaker switches targets very quickly.
+                if time <= prev or (time - prev < 500 and left < hi):
+                    pending = prev, direction, lo, max(hi, right)
+                    continue
+                yield prev, segment, direction, segment.text[lo:hi]
+            pending = time, match.lastgroup, left, right
+        if pending:
+            prev, direction, lo, hi = pending
+            yield prev, segment, direction, segment.text[lo:hi]
+
+
+def speech_cue_segments(segments: list[Segment]) -> list[tuple[int, Segment]]:
+    return [(t, s) for t, s, _, _ in _spoken(segments)]
 
 
 def speech_cues(segments: list[Segment]) -> list[tuple[int, str]]:
-    """Locate the first pointing phrase in each utterance, including split words."""
-    return [(time, segment.text) for time, segment in speech_cue_segments(segments)]
+    """Legacy summary API, one string per utterance."""
+    return [(t, s.text) for s in segments for t, _ in speech_cue_segments([s])[:1]]
+
+
+def contextual_cues(
+    segments: list[Segment], events: list[Event]
+) -> list[tuple[int, int, Segment, str]]:
+    """Pair a word time with a visual target and its local clause."""
+    flashes = sorted((e for e in events if e.kind == "flash"), key=lambda e: e.start_ms)
+    starts = [e.start_ms for e in flashes]
+    targets = []
+    for time, segment, direction, clause in _spoken(segments):
+        past, future = direction == "past", direction == "future"
+        # A retrospective remark may refer to the last short event, a predictive
+        # one to the next. Plain deictic phrases stay near their actual word.
+        lo = time - (2500 if past else 0 if future else 350)
+        hi = time + (2000 if future else 0 if past else 250)
+        near = [
+            e
+            for e in flashes[bisect_left(starts, lo - 2200) : bisect_right(starts, hi)]
+            if e.end_ms > lo
+        ]
+        target = max(0, time + (-1000 if past else 500 if future else 0))
+        if near and (ALERT.search(clause) or ((past or future) and not MOTION.search(clause))):
+            event = min(near, key=lambda e: max(e.start_ms - time, time - e.end_ms, 0))
+            target = (event.start_ms + event.end_ms) // 2
+        targets.append((time, target, segment, clause))
+    return targets
+
+
+def cue_targets(segments: list[Segment], events: list[Event]) -> list[tuple[int, int, Segment]]:
+    """Return spoken time, estimated visual time, segment. Never retime the transcript."""
+    return [(t, target, s) for t, target, s, _ in contextual_cues(segments, events)]
 
 
 def frame_budget(duration_ms: int) -> int:
@@ -89,7 +194,7 @@ def _greedy(
     bucket_ms: int,
 ) -> None:
     indices = [i for i in range(len(slots)) if i not in chosen]
-    if not indices:
+    if not indices or len(chosen) >= budget:
         return
     candidates = [slots[i] for i in indices]
     times = np.array(
@@ -142,19 +247,92 @@ def _greedy(
         novelty[best] = -np.inf
 
 
+def _focus_points(
+    scan: ScanResult, stop: int, slots: list[ScreenState], cue_times: list[int]
+) -> dict[int, tuple[int, int, ScreenState]]:
+    """Priority, containing slot, display state, keyed by the exact selected time."""
+    starts = [s.start_ms for s in slots]
+    points = {}
+
+    def add(t: int, priority: int, event: Event | None = None):
+        if not 0 <= t < stop:
+            return
+        i = bisect_right(starts, t) - 1
+        if i < 0:
+            return
+        state = slots[i]
+        if event:
+            state = ScreenState(event.start_ms, event.end_ms, "flash", event.bbox)
+        # Nearest observed sample, clamped to the intended visual state. A
+        # one-sample flash must not round to the restored screen.
+        sample = (t * scan.scan_fps + 500) // 1000
+        when = (sample * 1000 + scan.scan_fps - 1) // scan.scan_fps
+        when = max(
+            state.start_ms,
+            min(when, _representative(state.start_ms, min(stop, state.end_ms), scan.scan_fps)),
+        )
+        if when not in points or priority > points[when][0]:
+            points[when] = priority, bisect_right(starts, when) - 1, state
+
+    for t in cue_times:
+        add(t, 4)
+    for e in scan.events:
+        if e.kind != "flash" or e.start_ms >= stop:
+            continue
+        cued = bisect_left(cue_times, e.start_ms) < bisect_left(cue_times, e.end_ms)
+        add((e.start_ms + min(e.end_ms, stop)) // 2, 5 if cued else 3, e)
+    for p in scan.pointers:
+        if bisect_left(cue_times, p["start_ms"]) == bisect_left(cue_times, p["end_ms"]):
+            add((p["start_ms"] + p["end_ms"]) // 2, 1)
+    return points
+
+
 def select_frames(
-    scan: ScanResult, duration_ms: int, segments: list[Segment]
+    scan: ScanResult,
+    duration_ms: int,
+    segments: list[Segment],
+    *,
+    mode: str = "auto",
+    max_frames: int = 0,
 ) -> tuple[list[Frame], list[UnchangedSpan]]:
-    budget = frame_budget(duration_ms)
+    normal = frame_budget(duration_ms)
+    budget = {"lite": (normal + 1) // 2, "deep": normal * 2, "inspect": normal * 3}.get(
+        mode, normal
+    )
+    if max_frames > 0:
+        budget = min(max_frames, max(1, (duration_ms * scan.scan_fps + 999) // 1000))
     count = (budget + 1) // 2
     buckets = [b * duration_ms // count for b in range(count + 1)]
     stop = duration_ms - 1500 if duration_ms > 8000 else duration_ms
+    cue_times = sorted(t for _, t, _ in cue_targets(segments, scan.events))
+    if mode in {"deep", "inspect"} and (
+        any(stop <= t < duration_ms for t in cue_times)
+        or any(e.kind == "flash" and e.start_ms >= stop for e in scan.events)
+    ):
+        stop = duration_ms
     slots = _candidates(scan.states, stop, buckets)
-    cue_times = sorted(t for t, _ in speech_cues(segments))
+    focus = _focus_points(scan, stop, slots, cue_times)
     chosen = {}
     repeated = []
+
+    def choose(t: int):
+        i = focus[t][1]
+        # Multiple words may point into one visually quiet state. Reserve a
+        # separate frame instead of pointing back to a distant, stale sample.
+        chosen[i if i not in chosen else -1 - t] = t
+
+    def rank(t: int, center: int = 0):
+        priority, _, state = focus[t]
+        # Prefer a substantial overlay to small fragments of the same motion.
+        area = state.bbox.w * state.bbox.h if state.kind == "flash" and state.bbox else 0
+        return priority, area, -abs(t - center)
+
     for start, end in pairwise(buckets):
         if start >= min(end, stop):
+            continue
+        preferred = [t for t in focus if start <= t < end]
+        if preferred:
+            choose(max(preferred, key=lambda t: rank(t, (start + end) // 2)))
             continue
         options = []
         for i, state in enumerate(slots):
@@ -170,13 +348,21 @@ def select_frames(
             _, negative_index, lo, hi = max(options)
             chosen[-negative_index] = _representative(lo, hi, scan.scan_fps)
 
+    crowded = len(focus) > 2 * budget
+    for t in sorted(focus, key=rank, reverse=True):
+        if len(chosen) >= budget:
+            break
+        distance = min((abs(t - v) for v in chosen.values()), default=duration_ms)
+        if distance and (focus[t][0] >= 4 or distance >= 375 or (focus[t][0] == 3 and not crowded)):
+            choose(t)
     _greedy(scan, slots, chosen, cue_times, stop, budget, max(1, duration_ms // count))
     frames = []
     identifiers = {}
     for i, time in sorted(chosen.items(), key=lambda item: item[1]):
         tag = f"F{len(frames) + 1:02}"
         identifiers[i] = tag
-        frames.append(Frame(tag, time, slots[i].kind, f"frames/{tag}.jpg", slots[i].bbox))
+        state = focus[time][2] if time in focus else slots[i]
+        frames.append(Frame(tag, time, state.kind, f"frames/{tag}.jpg", state.bbox))
     unchanged = []
     for start, end, i in repeated:
         if unchanged and unchanged[-1].frame_id == identifiers[i] and unchanged[-1].end_ms == start:

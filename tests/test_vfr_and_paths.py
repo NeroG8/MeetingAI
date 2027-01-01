@@ -16,7 +16,7 @@ from meetingai.models import Segment
 
 
 class ToneDetector:
-    def transcribe(self, pcm, *, lang, prompt):
+    def transcribe(self, pcm, *, lang):
         assert pcm.dtype == np.float32 and pcm.ndim == 1
         voiced = np.flatnonzero(np.abs(pcm) > 0.02)
         return [Segment(int(voiced[0]) // 16, int(voiced[-1]) // 16, "tone")], "en"

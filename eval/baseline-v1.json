@@ -1,0 +1,253 @@
+{
+  "kind": "synthetic",
+  "suite": "overlay-960x540-30fps-v1",
+  "variant": "A",
+  "version": "0.1.0",
+  "scan_version": "2",
+  "summary": {
+    "seconds": 95,
+    "events": 14,
+    "detected": 7,
+    "flash_recall": 0.5,
+    "false_flashes": 0,
+    "false_per_minute": 0.0,
+    "overview_hits": 7,
+    "evidence_hits": 7,
+    "evidence_coverage": 0.5,
+    "motion_coverage": 0.57143,
+    "frames": 27,
+    "sheets": 7,
+    "detail_images": 0,
+    "analysis_ms": 4975.492
+  },
+  "clips": [
+    {
+      "clip": "static",
+      "seconds": 12,
+      "moving": false,
+      "events": [],
+      "false_flashes": 0,
+      "frame_times_ms": [
+        2375
+      ],
+      "sheets": 1,
+      "planned_images": 0,
+      "analysis_ms": 662.388
+    },
+    {
+      "clip": "pointer",
+      "seconds": 10,
+      "moving": false,
+      "events": [],
+      "false_flashes": 0,
+      "frame_times_ms": [
+        1875
+      ],
+      "sheets": 1,
+      "planned_images": 0,
+      "analysis_ms": 715.703
+    },
+    {
+      "clip": "motion-only",
+      "seconds": 12,
+      "moving": true,
+      "events": [],
+      "false_flashes": 0,
+      "frame_times_ms": [
+        1000,
+        3375,
+        5750,
+        8125,
+        10375
+      ],
+      "sheets": 1,
+      "planned_images": 0,
+      "analysis_ms": 703.479
+    },
+    {
+      "clip": "toasts",
+      "seconds": 18,
+      "moving": false,
+      "events": [
+        {
+          "start_ms": 1100,
+          "duration_ms": 300,
+          "detected": true,
+          "overview": false,
+          "planned_detail": false,
+          "covered": false
+        },
+        {
+          "start_ms": 4600,
+          "duration_ms": 500,
+          "detected": true,
+          "overview": true,
+          "planned_detail": false,
+          "covered": true
+        },
+        {
+          "start_ms": 8100,
+          "duration_ms": 800,
+          "detected": true,
+          "overview": false,
+          "planned_detail": false,
+          "covered": false
+        },
+        {
+          "start_ms": 14400,
+          "duration_ms": 1500,
+          "detected": true,
+          "overview": true,
+          "planned_detail": false,
+          "covered": true
+        }
+      ],
+      "false_flashes": 0,
+      "frame_times_ms": [
+        3500,
+        5000,
+        7125,
+        10750,
+        15875
+      ],
+      "sheets": 1,
+      "planned_images": 0,
+      "analysis_ms": 724.692
+    },
+    {
+      "clip": "tiny",
+      "seconds": 13,
+      "moving": false,
+      "events": [
+        {
+          "start_ms": 2400,
+          "duration_ms": 300,
+          "detected": true,
+          "overview": false,
+          "planned_detail": false,
+          "covered": false
+        },
+        {
+          "start_ms": 5200,
+          "duration_ms": 600,
+          "detected": true,
+          "overview": false,
+          "planned_detail": false,
+          "covered": false
+        },
+        {
+          "start_ms": 9200,
+          "duration_ms": 1200,
+          "detected": true,
+          "overview": true,
+          "planned_detail": false,
+          "covered": true
+        }
+      ],
+      "false_flashes": 0,
+      "frame_times_ms": [
+        2375,
+        5125,
+        7750,
+        10375,
+        11375
+      ],
+      "sheets": 1,
+      "planned_images": 0,
+      "analysis_ms": 714.812
+    },
+    {
+      "clip": "game",
+      "seconds": 18,
+      "moving": true,
+      "events": [
+        {
+          "start_ms": 1600,
+          "duration_ms": 300,
+          "detected": false,
+          "overview": false,
+          "planned_detail": false,
+          "covered": false
+        },
+        {
+          "start_ms": 4300,
+          "duration_ms": 500,
+          "detected": false,
+          "overview": true,
+          "planned_detail": false,
+          "covered": true
+        },
+        {
+          "start_ms": 7600,
+          "duration_ms": 800,
+          "detected": false,
+          "overview": true,
+          "planned_detail": false,
+          "covered": true
+        },
+        {
+          "start_ms": 14200,
+          "duration_ms": 1500,
+          "detected": false,
+          "overview": true,
+          "planned_detail": false,
+          "covered": true
+        }
+      ],
+      "false_flashes": 0,
+      "frame_times_ms": [
+        1000,
+        4500,
+        8125,
+        11750,
+        15375
+      ],
+      "sheets": 1,
+      "planned_images": 0,
+      "analysis_ms": 746.86
+    },
+    {
+      "clip": "motion-tail",
+      "seconds": 12,
+      "moving": true,
+      "events": [
+        {
+          "start_ms": 1800,
+          "duration_ms": 400,
+          "detected": false,
+          "overview": false,
+          "planned_detail": false,
+          "covered": false
+        },
+        {
+          "start_ms": 5100,
+          "duration_ms": 700,
+          "detected": false,
+          "overview": true,
+          "planned_detail": false,
+          "covered": true
+        },
+        {
+          "start_ms": 10900,
+          "duration_ms": 500,
+          "detected": false,
+          "overview": false,
+          "planned_detail": false,
+          "covered": false
+        }
+      ],
+      "false_flashes": 0,
+      "frame_times_ms": [
+        1000,
+        3375,
+        5750,
+        8125,
+        10375
+      ],
+      "sheets": 1,
+      "planned_images": 0,
+      "analysis_ms": 707.558
+    }
+  ],
+  "scope": "Scan, frame selection and planned image geometry only. No rendered sheets, speech, agent, tokens, fees or end-to-end timing."
+}

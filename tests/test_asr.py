@@ -9,23 +9,9 @@ import numpy as np
 import pytest
 
 from meetingai import config, doctor
-from meetingai.asr import cuda, engine, terms, worker
+from meetingai.asr import cuda, engine, worker
 from meetingai.errors import MeetingAIError
 from meetingai.models import Segment, Word
-
-
-def test_terms_are_whole_prioritized_and_bounded():
-    project = Path(".meetingai")
-    project.mkdir()
-    (project / "terms.txt").write_text("Zustand\nuseEffect\n项目", encoding="utf-8-sig")
-    assert (
-        terms.parse_terms('"useEffect, API; SDK，入口"')
-        == "useEffect, API, SDK, 入口, Zustand, 项目"
-    )
-    prompt = terms.parse_terms("x" * 5000 + "," + ";".join(f"术语{i}" for i in range(5000)))
-    assert prompt.startswith("术语0, 术语1")
-    assert len(prompt) <= 120 and len(prompt.encode()) <= 80
-    assert terms.MAX_NEW_TOKENS + terms.MAX_PROMPT_TOKENS + 8 < 448
 
 
 @pytest.fixture
@@ -45,7 +31,7 @@ class Fake:
         if device == "cuda" or os.getenv("FAIL_CPU"):
             os._exit(79)
 
-    def transcribe(self, pcm, *, lang, prompt):
+    def transcribe(self, pcm, *, lang):
         assert pcm.dtype.name == "float32"
         return [Segment(20, 300, "test", [Word(20, 300, "test")])], "en"
 """,
@@ -73,7 +59,7 @@ def test_killed_cuda_worker_falls_back_without_poisoning_chunks(crashing_cuda):
 
 def test_worker_is_reaped_on_parent_exception(crashing_cuda):
     with pytest.raises(KeyboardInterrupt), engine.worker("small", "cpu") as remote:
-        remote.transcribe(np.ones(engine.RATE), lang="en", prompt="")
+        remote.transcribe(np.ones(engine.RATE), lang="en")
         raise KeyboardInterrupt
     assert remote.process.poll() is not None
 
@@ -95,14 +81,15 @@ def test_checkpoint_resume_only_replays_unfinished_chunks():
     sizes = []
 
     class Interrupted:
-        def transcribe(self, pcm, *, lang, prompt):
+        def transcribe(self, pcm, *, lang):
             sizes.append(len(pcm))
             if len(sizes) == 2:
                 raise KeyboardInterrupt
-            return [Segment(0, 30, prompt, [Word(0, 30, prompt)])], "zh"
+            assert lang == "zh"
+            return [Segment(0, 30, "继续", [Word(0, 30, "继续")])], lang
 
     pcm = np.zeros(241 * engine.RATE, dtype=np.float32)
-    options = {"cache_key": "resume", "engine": Interrupted(), "prompt": "继续"}
+    options = {"cache_key": "resume", "engine": Interrupted(), "lang": "zh"}
     with pytest.raises(KeyboardInterrupt):
         engine.transcribe(pcm, **options)
     assert len(list(config.home().rglob("*.json"))) == 1
@@ -215,7 +202,6 @@ def test_local_only_batched_inference_and_language_vote(monkeypatch, device, bat
 
         def __init__(self, path, **kwargs):
             options.update(kwargs)
-            self.hf_tokenizer = SimpleNamespace(encode=lambda s, **kw: SimpleNamespace(ids=list(s)))
 
         def detect_language(self, audio):
             windows.append(len(audio))
@@ -244,16 +230,16 @@ def test_local_only_batched_inference_and_language_vote(monkeypatch, device, bat
     monkeypatch.setattr(worker, "installed", lambda name: True)
     pcm = np.zeros(engine.RATE * 40, np.float32)
     whisper = worker.Whisper("small", device, smoke=False)
-    assert whisper.transcribe(pcm, lang="auto", prompt="")[0] == []
+    assert whisper.transcribe(pcm, lang="auto")[0] == []
     pcm[engine.RATE * 2 :] = 0.1
-    segments, language = whisper.transcribe(pcm, lang="auto", prompt="z" * 1000)
+    segments, language = whisper.transcribe(pcm, lang="auto")
     assert language == "zh+en" and len(windows) == 3
     assert segments == [Segment(2000, 3000, "你好 API", low_confidence=True)]
     assert options["local_files_only"] and options["language"] == "zh"
     assert options["batch_size"] == batch_size and options["beam_size"] == 1
     assert options["chunk_length"] == 15 and options["word_timestamps"] and options["vad_filter"]
-    assert "hotwords" not in options and len(options["initial_prompt"]) <= 80
-    assert options["max_new_tokens"] == terms.MAX_NEW_TOKENS
+    assert "hotwords" not in options and "initial_prompt" not in options
+    assert 0 < options["max_new_tokens"] == worker.MAX_NEW_TOKENS < 448
 
 
 def test_cuda_library_paths_are_child_only(tmp_path, monkeypatch):

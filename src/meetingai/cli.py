@@ -32,6 +32,19 @@ def _parser() -> _Parser:
     setup.add_argument("--device", choices=("auto", "cuda", "cpu"), default="auto")
     setup.add_argument("--no-smoke", action="store_true", help="Skip the inference self-test.")
     commands.add_parser("doctor", help="Check local tools and speech model readiness.")
+    cfg = commands.add_parser(
+        "config", help="Inspect recording folders or set an explicit preference."
+    )
+    config_cmd = cfg.add_subparsers(dest="action", required=True)
+    config_cmd.add_parser("show")
+    setter = config_cmd.add_parser("set")
+    setter.add_argument("key", choices=config.SETTING_KEYS)
+    setter.add_argument("value", help="Directory, zero-based track, or auto to reset.")
+    from . import evaluation
+
+    evaluation.add_arguments(
+        commands.add_parser("eval", help="Offline benchmark and graded log comparisons.")
+    )
 
     brief = commands.add_parser("brief", help="Create the timeline, contact sheets and manifest.")
     source = brief.add_mutually_exclusive_group(required=True)
@@ -43,7 +56,20 @@ def _parser() -> _Parser:
         const="",
         help="Pick the newest recording in the past 30 minutes.",
     )
-    brief.add_argument("--terms", help="Comma-separated vocabulary for speech recognition.")
+    brief.add_argument(
+        "--mode", choices=("auto", "lite", "standard", "deep", "inspect"), default="auto"
+    )
+    brief.add_argument(
+        "--sensitive",
+        action="store_true",
+        help="Private output only. No stage cache or retained native frames.",
+    )
+    brief.add_argument(
+        "--max-frames",
+        type=int,
+        default=0,
+        help="Override overview frame budget; 0 uses mode defaults.",
+    )
     brief.add_argument("--lang", default="auto", help="Language code or auto.")
     brief.add_argument("--model", choices=("auto", *MODELS), default="auto")
     brief.add_argument("--audio-track", default="auto", help="Zero-based audio track or auto.")
@@ -57,6 +83,14 @@ def _parser() -> _Parser:
         "targets", metavar="target", nargs="+", help="F01, E1, 01:12.4 or 01:12-01:15"
     )
     look.add_argument("--crop", default="auto", help="auto, full, a position or X:Y:W:H in percent")
+    look.add_argument(
+        "--keep-all", action="store_true", help="Keep near-identical samples up to --max-frames."
+    )
+    look.add_argument(
+        "--ocr",
+        action="store_true",
+        help="Read selected local crops with Windows OCR or Tesseract.",
+    )
     look.add_argument("--fps", type=float, default=3.0)
     look.add_argument("--max-frames", type=int, default=12)
 
@@ -101,10 +135,27 @@ def _cache(args: argparse.Namespace) -> tuple[dict, str]:
 
 
 def _execute(args: argparse.Namespace) -> tuple[dict, str]:
+    if args.command == "eval":
+        from . import evaluation
+
+        return evaluation.execute(args)
+    if args.command == "config":
+        if args.action == "set":
+            config.set_option(args.key, args.value)
+        opts = config.settings()
+        data = {
+            "recording_folders": [str(p) for p in config._latest_folders("")],
+            "audio_track": opts.get("audio-track", "auto"),
+        }
+        if "recordings-audio-track" in opts:
+            data["recordings_audio_track"] = opts["recordings-audio-track"]
+        return data, json.dumps(data, ensure_ascii=False, indent=2)
     if args.command == "brief":
         from .brief import receipt
         from .pipeline import run_brief
 
+        if not 0 <= args.max_frames <= 512:
+            raise MeetingAIError("invalid_args", "--max-frames must be between 0 and 512.")
         path = args.video
         if args.latest is not None:
             path = config.latest(args.latest)
@@ -113,26 +164,41 @@ def _execute(args: argparse.Namespace) -> tuple[dict, str]:
             raise MeetingAIError("invalid_args", "Specify a language code such as zh, en or auto.")
         result = run_brief(
             path,
-            terms=args.terms,
             lang=args.lang,
             model=args.model,
             audio_track=args.audio_track,
             out=args.out,
             no_speech=args.no_speech,
             no_cache=args.no_cache,
+            mode=args.mode,
+            max_frames=args.max_frames,
+            sensitive=args.sensitive,
         )
         return result.to_dict(), receipt(result)
     if args.command == "look":
         from .look import look
         from .timecode import format_timecode
 
+        if args.max_frames > 512:
+            raise MeetingAIError("invalid_args", "Request at most 512 frames per target.")
         data = look(
-            args.run_or_dir, args.targets, crop=args.crop, fps=args.fps, max_frames=args.max_frames
+            args.run_or_dir,
+            args.targets,
+            crop=args.crop,
+            fps=args.fps,
+            max_frames=args.max_frames,
+            keep_all=args.keep_all,
         )
         lines = [
             f"[{format_timecode(t, 3)}] {path} ({scale})"
             for t, path, scale in zip(data["timestamps_ms"], data["paths"], data["scales"])
         ]
+        if args.ocr:
+            from .ocr import recognize
+
+            data["ocr"] = recognize(data["paths"])
+            for i, match in enumerate(data["ocr"]):
+                lines.append(f"OCR {i + 1} (verify on image): {match}")
         return data, "\n".join([*data["notices"], *lines])
     if args.command == "cache":
         return _cache(args)

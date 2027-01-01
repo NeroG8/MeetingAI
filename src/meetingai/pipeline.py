@@ -6,13 +6,12 @@ import secrets
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict
 from pathlib import Path
 
-from . import brief, config, keyframes, media, scan, sheets, store
+from . import brief, config, evidence, keyframes, media, scan, sheets, store
 from .asr import engine as asr
-from .asr.terms import parse_terms
 from .errors import MeetingAIError
 from .models import SCAN_VERSION, SCHEMA_VERSION, BriefManifest, VideoMeta
 
@@ -31,10 +30,16 @@ def _stage(timings: dict, name: str, message: str):
 
 def _unchanged(video: VideoMeta, expected_fp: str | None = None) -> None:
     path = Path(video.path)
-    stat = path.stat()
-    if (stat.st_size, stat.st_mtime_ns) != (video.size, video.mtime_ns) or (
-        expected_fp is not None and store.fingerprint(path) != expected_fp
-    ):
+    try:
+        stat = path.stat()
+        same = (stat.st_size, stat.st_mtime_ns) == (video.size, video.mtime_ns)
+        if same and expected_fp is not None:
+            same = store.fingerprint(path) == expected_fp
+            stat = path.stat()
+            same = same and (stat.st_size, stat.st_mtime_ns) == (video.size, video.mtime_ns)
+    except FileNotFoundError:
+        same = False
+    if not same:
         raise MeetingAIError(
             "video_changed",
             "The video has changed since this run. Run meetingai brief again.",
@@ -43,7 +48,15 @@ def _unchanged(video: VideoMeta, expected_fp: str | None = None) -> None:
 
 def _cached_run(directory: Path, video: VideoMeta, fingerprint: str) -> BriefManifest | None:
     data = store.read_json(directory / "manifest.json")
-    if not data or data.get("status") != "complete":
+    if not data:
+        return None
+    if data.get("status") != "complete" and not (
+        data.get("status") == "partial"
+        and isinstance(data.get("asr"), dict)
+        and isinstance(data["asr"].get("review"), dict)
+        and data["asr"]["review"].get("outcome") in {"tentative", "unconfirmed"}
+        and not data["asr"].get("fallback_reason")
+    ):
         return None
     try:
         run = BriefManifest.from_dict(data)
@@ -54,15 +67,19 @@ def _cached_run(directory: Path, video: VideoMeta, fingerprint: str) -> BriefMan
             *run.sheets,
             *(f.path for f in run.frames),
             *(c.path for c in run.chapters),
+            *(item["path"] for item in run.evidence),
         ]
-        if run.frames and all((directory / name).is_file() for name in paths):
+        if run.frames and all(
+            (directory / name).resolve().is_relative_to(directory) and (directory / name).is_file()
+            for name in paths
+        ):
             return run
     except (TypeError, ValueError, KeyError):
         pass
     return None
 
 
-def _scan(video: VideoMeta, key: str | None, hits: dict, fingerprint: str) -> scan.ScanResult:
+def _scan(video: VideoMeta, key: str | None, hits: dict) -> scan.ScanResult:
     hits["scan"] = False
     if not key:
         return scan.scan_video(video)
@@ -76,22 +93,18 @@ def _scan(video: VideoMeta, key: str | None, hits: dict, fingerprint: str) -> sc
                 return result
         except (ValueError, TypeError, KeyError):
             pass
-    result = scan.scan_video(video)
-    _unchanged(video, fingerprint)
-    store.atomic_json(path, result.to_dict())
-    return result
+    return scan.scan_video(video)
 
 
 def _speech(
     video: VideoMeta,
     key: str | None,
     hits: dict,
-    fingerprint: str,
     model: str,
     lang: str,
-    prompt: str,
     track: str,
     engine: asr.AsrEngine | None,
+    allow_alternate: bool,
 ) -> tuple[asr.AsrResult, int]:
     hits["asr"] = False
     path = config.home() / "stages" / "asr" / f"{key}.json" if key else None
@@ -100,8 +113,10 @@ def _speech(
         try:
             result = asr.AsrResult.from_dict(data["result"])
             index = data["audio_track"]
-            hits["asr"] = True
-            return result, index
+            # A fallback is tracked for removal but must never pin later GPU runs to CPU.
+            if not result.fallback_reason and (result.review or {}).get("outcome") != "failed":
+                hits["asr"] = True
+                return result, index
         except (TypeError, ValueError, KeyError):
             pass
     index = media.select_audio_track(video, track)
@@ -109,59 +124,62 @@ def _speech(
         lambda: media.iter_audio_chunks(video, index, chunk_samples=asr.CHUNK_SAMPLES),
         model=model,
         lang=lang,
-        prompt=prompt,
         cache_key=key,
         engine=engine,
+        alternate=(lambda: media.alternate_speech_sample(video, index))
+        if allow_alternate and len(video.audio_tracks) > 1
+        else None,
     )
-    _unchanged(video, fingerprint)
-    if path:
-        if result.fallback_reason:
-            # Record CPU fallback under its actual model/device key so future GPU
-            # invocations are not pinned to a transient fallback transcript.
-            actual_key = store.stage_key(
-                fingerprint,
-                "asr",
-                SCHEMA_VERSION,
-                f"{result.model}:{result.device}",
-                lang,
-                prompt,
-                track,
-            )
-            fallback_path = config.home() / "stages" / "asr" / f"{actual_key}.json"
-            store.atomic_json(fallback_path, {"audio_track": index, "result": asdict(result)})
-        else:
-            store.atomic_json(path, {"audio_track": index, "result": asdict(result)})
     return result, index
 
 
-def _purge_fresh_stages(keys: dict[str, str], hits: dict[str, bool]) -> None:
-    """Drop newly written stage files/checkpoints if the source video changed mid-run."""
-    for name in ("scan", "asr"):
-        key = keys.get(name)
-        if key and not hits.get(name):
-            base = config.home() / "stages" / name / key
-            store._remove_stage(base.with_suffix(".json"))
-            if name == "asr":
-                store._remove_stage(base.with_suffix(".chunks"))
+def _save_stages(
+    keys: dict[str, str],
+    hits: dict[str, bool],
+    result: scan.ScanResult,
+    transcript: asr.AsrResult | None,
+    details: dict,
+) -> None:
+    """Commit only after the final full source check, under the per-video lock."""
+    if not keys:
+        return
+    root = config.home() / "stages"
+    if not hits["scan"]:
+        store.atomic_json(root / "scan" / f"{keys['scan']}.json", result.to_dict())
+    if transcript is not None and not hits["asr"]:
+        # Keep the transcript and its checkpoints under one recorded key, including
+        # for a fallback. Both are reachable through a single-run cache clear.
+        store.atomic_json(
+            root / "asr" / f"{keys['asr']}.json",
+            {"audio_track": details["audio_track"], "result": asdict(transcript)},
+        )
 
 
 def run_brief(
     video: Path,
     *,
-    terms: str | None = None,
     lang: str = "auto",
     model: str = "auto",
     audio_track: str = "auto",
     out: Path | None = None,
     no_speech: bool = False,
     no_cache: bool = False,
+    mode: str = "auto",
+    max_frames: int = 0,
+    sensitive: bool = False,
     engine: asr.AsrEngine | None = None,
 ) -> BriefManifest:
     start = _now()
     timings = {}
+    no_cache = no_cache or sensitive
+    if mode not in evidence.MODES or max_frames < 0:
+        raise MeetingAIError("invalid_args", "Invalid mode or frame budget.")
     with _stage(timings, "probe", "Checking video..."):
         path = config.resolve_video(video)
         meta = media.probe(path)
+        allow_alternate = audio_track == "auto" and len(meta.audio_tracks) > 1
+        if audio_track == "auto" and meta.audio_tracks and not no_speech:
+            audio_track = config.preferred_track(meta)
         if audio_track != "auto" and str(audio_track) not in {
             str(t.index) for t in meta.audio_tracks
         }:
@@ -169,7 +187,6 @@ def run_brief(
         fingerprint = store.fingerprint(path)
     speech = "skipped (--no-speech)" if no_speech else "none (video has no audio)"
     transcribe = bool(meta.audio_tracks) and not no_speech
-    prompt = parse_terms(terms) if transcribe else ""
     keys = {}
     hits = {}
     if not no_cache:
@@ -179,24 +196,28 @@ def run_brief(
             backend_tag = f"{backend.__module__}.{backend.__qualname__}" if backend else None
             keys["asr"] = store.stage_key(
                 fingerprint,
-                "asr",
+                "asr-v2.0.2",
                 SCHEMA_VERSION,
                 asr.model_cache_tag(model),
                 backend_tag,
                 lang,
-                prompt,
                 audio_track,
+                allow_alternate,
             )
     # Prune old managed runs before acquiring this video's lock so repeated
     # runs on the same recording can still reclaim its own expired artifacts.
-    try:
-        store.clear_runs(automatic=True)
-    except OSError as exc:
-        print(f"Could not clean old runs: {exc}", file=sys.stderr)
-    with store.video_lock(fingerprint):
-        _unchanged(meta, fingerprint)
-        root = store.runs_dir(out)
-        request = store.cache_key(keys, meta.path, meta.mtime_ns, no_speech, out is None)
+    if not sensitive:
+        try:
+            store.clear_runs(automatic=True)
+        except OSError as exc:
+            print(f"Could not clean old runs: {exc}", file=sys.stderr)
+    # Private outputs never share a stage, run ID or lock file with normal runs.
+    with nullcontext() if sensitive else store.video_lock(fingerprint):
+        _unchanged(meta)
+        root = store.private_dir(out) if sensitive else store.runs_dir(out)
+        request = store.cache_key(
+            keys, meta.path, meta.mtime_ns, no_speech, out is None, mode, max_frames
+        )
         run_id = request[:8]
         collision = 0
         while not no_cache and (root / run_id).exists():
@@ -219,6 +240,7 @@ def run_brief(
 
         segments = []
         details = {}
+        transcript = None
         status = "complete"
         try:
             if transcribe:
@@ -229,7 +251,7 @@ def run_brief(
                 def run_scan_task() -> scan.ScanResult:
                     t0 = _now()
                     try:
-                        return _scan(meta, keys.get("scan"), hits, fingerprint)
+                        return _scan(meta, keys.get("scan"), hits)
                     finally:
                         timings["scan"] = _now() - t0
 
@@ -240,12 +262,11 @@ def run_brief(
                             meta,
                             keys.get("asr"),
                             hits,
-                            fingerprint,
                             model,
                             lang,
-                            prompt,
                             audio_track,
                             engine,
+                            allow_alternate,
                         )
                     finally:
                         timings["asr"] = _now() - t0
@@ -268,24 +289,52 @@ def run_brief(
                             "model": transcript.model,
                             "device": transcript.device,
                             "compute_type": transcript.compute_type,
-                            "prompt": prompt,
                             "fallback_reason": transcript.fallback_reason,
                         }
+                        if transcript.review:
+                            details["review"] = {**transcript.review}
+                            status = "partial"
             else:
                 with _stage(timings, "scan", "Scanning screen changes..."):
-                    result = _scan(meta, keys.get("scan"), hits, fingerprint)
+                    result = _scan(meta, keys.get("scan"), hits)
+            _unchanged(meta)
             with _stage(timings, "keyframes", "Selecting frames..."):
+                resolved_mode = evidence.resolve_mode(mode, result, segments)
                 frames, unchanged = keyframes.select_frames(
-                    result, meta.visual_duration_ms, segments
+                    result,
+                    meta.visual_duration_ms,
+                    segments,
+                    mode=resolved_mode,
+                    max_frames=max_frames,
                 )
             # A failed transcription or transient CPU fallback must not reserve
             # the reusable ID. The next invocation should retry cleanly.
-            if no_cache or status == "partial" or details.get("fallback_reason"):
+            reusable_review = (details.get("review") or {}).get("outcome") in {
+                "unconfirmed",
+                "tentative",
+            }
+            if sensitive:
+                run_id = "p-" + secrets.token_hex(8)
+            elif (
+                no_cache
+                or (status == "partial" and not reusable_review)
+                or details.get("fallback_reason")
+            ):
                 run_id = secrets.token_hex(4)
             directory = root / run_id
-            with store.publish(directory, fingerprint=fingerprint) as pending:
+            with store.publish(
+                directory, fingerprint=None if sensitive else fingerprint
+            ) as pending:
+                if sensitive:
+                    store.atomic_write(pending / ".gitignore", b"*\n")
                 with _stage(timings, "sheets", "Rendering contact sheets..."):
-                    names = sheets.render_sheets(pending, meta, frames, result.events)
+                    names = sheets.render_sheets(
+                        pending,
+                        meta,
+                        frames,
+                        result.events,
+                        **({"sensitive": True} if sensitive else {}),
+                    )
                 with _stage(timings, "brief", "Writing brief..."):
                     run = BriefManifest(
                         run_id=run_id,
@@ -306,16 +355,30 @@ def run_brief(
                         asr=details,
                         stage_keys=keys,
                         stage_hits=hits,
-                        managed=out is None,
+                        managed=out is None and not sensitive,
                         cached=bool(hits) and all(hits.values()),
+                        mode=resolved_mode,
+                        sensitive=sensitive,
+                        pointers=getattr(result, "pointers", []),
                     )
+                    run.evidence = evidence.render(pending, run)
                     brief.write_brief(pending, run)
                 _unchanged(meta, fingerprint)
+                _save_stages(keys, hits, result, transcript, details)
                 timings["total"] = _now() - start
                 store.atomic_json(pending / "manifest.json", run.to_dict())
             return run
-        except BaseException:
-            # Never leave newly written stages or checkpoints behind if the run
-            # failed (e.g., source video changed mid-run or scan failed).
-            _purge_fresh_stages(keys, hits)
+        except BaseException as exc:
+            # The only pre-validation writes are PCM-bound checkpoints. A genuine
+            # cancellation on an unchanged file must leave them available to resume.
+            if "asr" in keys and hits.get("asr") is False:
+                invalid = isinstance(exc, MeetingAIError) and exc.code == "video_changed"
+                if not invalid:
+                    try:
+                        _unchanged(meta, fingerprint)
+                    except (MeetingAIError, OSError):
+                        invalid = True
+                if invalid:
+                    stage = config.home() / "stages" / "asr" / f"{keys['asr']}.chunks"
+                    store._remove_stage(stage)
             raise

@@ -1,186 +1,146 @@
 # MeetingAI
 
+[![Stable v2.1.0](https://img.shields.io/badge/release-v2.1.0-16825d.svg)](https://github.com/NeroG8/MeetingAI/releases/tag/v2.1.0)
 [![CI](https://github.com/NeroG8/MeetingAI/actions/workflows/ci.yml/badge.svg)](https://github.com/NeroG8/MeetingAI/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](pyproject.toml)
+[![License MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**Record your screen. Talk it through. Hand it to your coding agent.**
+[English](README.md) · [简体中文](README.zh-CN.md)
 
-[English](README.md) | [简体中文](README.zh-CN.md)
+**Record the bug. Talk through what you expected. Give your coding agent a timeline it can inspect.**
 
-![MeetingAI overview: OBS gameplay recording to 3x3 contact sheet, 1:1 flash crop, and AI coding agent diagnosis](docs/assets/hero.png)
+MeetingAI is a local CLI and an optional [Agent Skill](skills/meetingai/SKILL.md). It turns a screen recording into a timestamped brief and contact sheets. A coding agent such as Claude Code or Codex can read the overview, then zoom in on an error message or replay a drag as a short sequence of images.
 
-> **Why I built this:** I've been building an indie game lately and constantly record short OBS gameplay clips to show my coding agent what broke. Handing raw videos directly to models like GPT turned out to be painfully slow and token-heavy — so I built this skill to cut down the time and tokens an AI agent needs to understand a screen recording.
+![An OBS gameplay clip, a labeled contact sheet and a close-up of a brief error](docs/assets/hero.png)
 
-MeetingAI is a local-first CLI and Agent Skill that turns a local screen recording (`.mp4`, `.mkv`, `.mov`, `.webm`, `.avi`) into a compact, handle-addressed evidence brief (`brief.md`) plus labeled 4:4:4 contact sheets (`sheet-*.jpg`). Instead of typing long bug reports or uploading raw videos, any coding agent that can run commands and view images (Claude Code, Codex CLI, Cursor, Windsurf, Antigravity) reads the overview first and zooms into native-pixel crops only where details matter.
+> I built MeetingAI while making an indie game. A bug can take minutes to reproduce and disappear in a fraction of a second. I wanted to say “watch the top right when I turn the camera” and give my agent a way to find that moment.
 
----
+## Try it on a recording
 
-## Why MeetingAI
+Use Python 3.10+ and [uv](https://docs.astral.sh/uv/). Install FFmpeg with FFprobe on your `PATH`. On Windows use `winget install Gyan.FFmpeg`, on macOS `brew install ffmpeg`, or on Debian/Ubuntu `sudo apt install ffmpeg`.
 
-- **Works even when your model does not accept video** — Bridges text+image coding agents (such as Claude Code and Codex CLI) to narrated or silent screen recordings using 3×3 contact sheets and timestamped speech transcripts.
-- **Scans the entire timeline for visual changes, not just fixed intervals** — Uses a fast 480px 24×14 block-diff pass with coverage-first keyframe selection, collapsing long static stretches (`screen unchanged, still F07`) and skipping the final 1.5s so the recorder's Stop button does not waste a slot (while noting in Highlights if a change happened in that final 1.5s).
-- **Catches brief UI flashes automatically** — Detects 0.25–2.2s transient popups, error toasts, and tooltips (`E1 FLASH @top-right`) with bounding-box locations while filtering out moving mouse cursors.
-- **Native-pixel 1:1 crops for tiny code and stack traces** — `meetingai look <run> F07 --crop bottom-right` or `meetingai look <run> E1` extracts sharp 1:1 crops (capped at 1568px, JPEG 4:4:4 chroma so colored syntax on dark themes stays crisp) with millisecond timestamps.
-- **Resilient local ASR in an isolated worker** — Bypasses PyAV quirks via bounded-memory FFmpeg PCM streaming, runs `faster-whisper` in an isolated child process (CUDA `large-v3-turbo` on GPU, automatic CPU `int8` fallback using `small` if installed or the existing model otherwise), supports bilingual Chinese + English narration, and checkpoints chunks every 120s so interrupted runs resume cleanly.
-- **Cross-platform with zero daemon** — One pure Python CLI + thin `SKILL.md` for Windows, macOS, and Linux. Stage-level caching means changing `--terms` re-runs speech only without re-scanning video.
+Replace `demo.mp4` with a local `.mp4`, `.mkv`, `.mov`, `.webm` or `.avi` file. This first run works without a speech model.
 
----
-
-## Prerequisites
-
-- **Python 3.10+** and **[uv](https://docs.astral.sh/uv/)** (or `pipx` / `pip`)
-- **FFmpeg & FFprobe** on `PATH` (or set `MEETINGAI_FFMPEG` / `MEETINGAI_FFPROBE`):
-  - Windows: `winget install Gyan.FFmpeg` (or `scoop install ffmpeg`)
-  - macOS: `brew install ffmpeg`
-  - Ubuntu / Debian: `sudo apt install ffmpeg`
-- **Node.js** (only needed if you install the Agent Skill with `npx skills add`)
-
----
-
-## Quick Start
-
-Run each command on its own line (works in bash, zsh, PowerShell 5.1, and PowerShell 7):
-
-### 1. Install the CLI
-
-```text
-uv tool install git+https://github.com/NeroG8/MeetingAI
+```sh
+uv tool install https://github.com/NeroG8/MeetingAI/releases/download/v2.1.0/meetingai-2.1.0-py3-none-any.whl
+meetingai --version
+meetingai brief "demo.mp4" --no-speech
 ```
 
-*(NVIDIA GPU on Windows/Linux? Install with CUDA runtime libraries: `uv tool install "meetingai[cuda] @ git+https://github.com/NeroG8/MeetingAI"`. If `meetingai` is not found right after install, run `uv tool update-shell` and reopen your terminal.)*
+Open the `brief.md` and `sheet-*.jpg` paths printed by the command. Each sheet shows up to nine labeled frames. Keep the original recording available for zooms. If the command is missing after installation, run `uv tool update-shell` and reopen the terminal.
 
-### 2. One-time model download and self-test
+**For narration**, download and test a local Whisper model once. By default `setup` chooses `small` on CPU or `large-v3-turbo` on CUDA. For NVIDIA GPU libraries on Windows or Linux, you can install the CUDA extra with Git using `uv tool install "meetingai[cuda] @ git+https://github.com/NeroG8/MeetingAI.git@v2.1.0"`.
 
-```text
+```sh
 meetingai setup
-```
-
-Options: `meetingai setup [--model auto|large-v3-turbo|small|base|tiny] [--device auto|cuda|cpu] [--no-smoke]`.
-
-`setup` checks FFmpeg, detects CUDA or CPU, downloads the default Whisper model (`large-v3-turbo` on CUDA, `small` on CPU), and runs a 1-second local inference check. If you only need visuals right now, `meetingai brief "<video>" --no-speech` works immediately without downloading any model.
-
-### 3. Install the Agent Skill
-
-```text
-npx skills add NeroG8/MeetingAI
-```
-
-### 4. Use it with your AI agent
-
-Record a quick screen capture explaining a bug or UI tweak, then tell your coding agent:
-
-> "Check my latest screen recording and fix the bug I pointed out."
-
-Your agent will run `meetingai brief --latest`, read `brief.md` and the contact sheets, zoom into any tiny stack trace or flash with `meetingai look`, summarize each timestamped item, and get straight to work.
-
----
-
-## Commands
-
-### `meetingai brief` — Generate overview brief & contact sheets
-
-```text
-meetingai brief "path/to/recording.mp4"
-meetingai brief --latest
-meetingai brief "path/to/recording.mp4" --terms "useEffect, Zustand, ShaderMaterial"
-meetingai brief "path/to/recording.mp4" --lang zh --model small --audio-track 0
-meetingai brief "path/to/recording.mp4" --no-speech
-meetingai brief "path/to/recording.mp4" --out ./.meetingai
-meetingai brief "path/to/recording.mp4" --no-cache
-```
-
-- `--latest [DIR]` picks the newest recording modified within the last 30 minutes across standard OS video/desktop folders (including `Videos/Captures`, `Videos/Screen Recordings` on Windows and `Videos/Screencasts` on Linux) or `DIR`; lists up to 5 candidates and exits `2` if older.
-- `--terms "..."` passes project-specific terms (comma-separated, up to ~10 short terms within Whisper's 80-byte / 120-char prompt budget; extra terms are trimmed with a stderr note). You can also keep project terms in `.meetingai/terms.txt` (one per line).
-- `--lang <code>` overrides auto language detection (`auto`, `zh`, `en`, etc.); `--model <name>` selects a cached Whisper model; `--audio-track <index>` picks a zero-based audio stream; `--no-cache` bypasses stage and run reuse.
-- `--out DIR` writes the run under `DIR/runs/<run_id>/` and creates `DIR/runs/.gitignore` (`*`) automatically. Runs created with `--out` are **user-managed**: they are not pruned automatically and are not touched by `meetingai cache clear`; delete `DIR/runs/` manually when finished.
-- Recordings longer than 10 minutes automatically split into `chapters/ch01.md`..`chNN.md` so `brief.md` stays lightweight.
-
-### `meetingai look` — Zoom into frames, flashes, or time ranges
-
-```text
-meetingai look 7f3a9c21 E1
-meetingai look 7f3a9c21 F07 --crop bottom-right
-meetingai look 7f3a9c21 01:12-01:15 --fps 4 --max-frames 12
-meetingai look 7f3a9c21 F03 --crop 58:0:42:28
-```
-
-- Accepts frame handles (`F07`), event handles (`E1`), timestamps (`01:12.4`, `1:02:03.4`), or ranges (`01:12-01:15`) — multiple targets in one call are validated upfront before writing any file.
-- `--crop` accepts `auto` (uses the event or changed-frame bounding box with margin, or `full` if none), `full`, named positions (`top-left`, `top-right`, `bottom-left`, `bottom-right`, `center`, `left`, `right`, `top`, `bottom`), or percentages `X:Y:W:H` (`0–100`, colon-separated for PowerShell safety).
-
-### `meetingai doctor` & `meetingai cache`
-
-```text
 meetingai doctor
-meetingai cache list
-meetingai cache clear <run_id>
-meetingai cache clear --older-than 7d
-meetingai cache clear --all
-meetingai cache clear --include-models
+meetingai brief "demo.mp4"
 ```
 
-- Managed runs in `MEETINGAI_HOME` older than 14 days or exceeding 5 GB (along with expired unreferenced stage caches) are cleaned up automatically on the next `brief` run.
-- `--include-models` removes MeetingAI-owned Whisper model installs (verified by ownership markers, leaving unrelated files in shared directories untouched); it can be passed alone or combined with `--all` / `--older-than`.
+**For a coding agent**, install or refresh the skill with `npx skills add NeroG8/MeetingAI` (requires Node.js), or use the [skill file](skills/meetingai/SKILL.md) directly. Try a request like this.
 
----
+> Check my latest screen recording. Find the warning that appears when I turn the camera and quote the message with its timestamp.
 
-## Sample Output
+## What changed in 2.1.0
 
-Stdout receipt from `meetingai brief`:
+- **Camera motion.** The detector checks whether a short-lived overlay stays in place as the scene moves and combines neighboring fragments with matching timing. A flash is a candidate to inspect. Faint overlays can be missed and scenery can still trigger a match.
+- **Spoken directions.** Chinese and English cues guide frame selection. With word timings, “click the top right, then check the bottom left” can yield two distinct crops. Camera, drag and sensitivity cues can trigger a motion sequence.
+- **Upgrading from 0.1.0.** If you installed with `uv tool`, repeat the install command above with `--force` after `install`. Refresh the skill too. Remove `--terms` from old scripts. The first run rescans the video. Compatible 2.0.2 speech stages can still be reused.
 
-```text
-Status: complete | run fce3b54c | 14.5s | cached: false
-Video:  D:\Videos\checkout-bug.mp4 (03:52, 1920x1080)
-Read:   C:\Users\me\AppData\Local\meetingai\meetingai\Cache\runs\fce3b54c\brief.md
-View:   C:\Users\me\AppData\Local\meetingai\meetingai\Cache\runs\fce3b54c\sheet-1.jpg
-        C:\Users\me\AppData\Local\meetingai\meetingai\Cache\runs\fce3b54c\sheet-2.jpg
-Found:  18 frames, 2 flashes (E1 00:41, E2 01:12), speech in zh+en
-Zoom:   meetingai look fce3b54c E1
+## Find the right moment
+
+Read the timeline in `brief.md` alongside the sheets. For recordings over ten minutes, follow the links to `chapters/chNN.md`. Optional `evidence/S*.jpg` images show a detail, a before/during/after comparison or a short sequence. A possible pointer stop alone cannot establish a click.
+
+Replace `7f3a9c21` with the run ID or quoted output directory from your receipt. Use an event ID to inspect a flash, a frame ID for small text, or timestamps when the overview skips a moment.
+
+```sh
+meetingai look 7f3a9c21 E1
+meetingai look 7f3a9c21 F07 --crop bottom-right --ocr
+meetingai look 7f3a9c21 01:10.125 01:10.625 --crop center
+meetingai look 7f3a9c21 01:10-01:11 --fps 8 --max-frames 8 --keep-all
 ```
 
-Measured locally on Windows 10 + NVIDIA RTX 5070 (1080p 30fps recordings, `large-v3-turbo` `float16`, including full-file SHA-256 verification):
+`--crop` accepts `auto`, `full`, positions such as `top-right` or percentages `X:Y:W:H`. Optional OCR uses Windows OCR or Tesseract on `PATH`. Verify important text against the image. `--keep-all` retains similar samples within the frame limit.
 
-| Recording | Cold run (scan + ASR + sheets) | Cached run | Single `look` crop / burst |
-| --- | --- | --- | --- |
-| 3m 52s (254 MB, 1080p) | ~14.5s | 0.3s | 0.4–0.7s |
-| 0m 54s (63 MB, 1080p) | ~9.7s | 0.2s | 0.4–0.7s |
+### Choose how many images to review
 
----
+`--mode auto` uses activity and narration to choose `lite`, `standard` or `deep`. Request `inspect` explicitly. To limit the overview, try `meetingai brief "demo.mp4" --mode deep --max-frames 18`.
 
-## Privacy & Data Boundary
+| Mode | Overview frame limit | Optional detail images per run |
+| --- | --- | --- |
+| `lite` | Half of standard, rounded up | 0 |
+| `standard` | 6–54, depending on duration | Up to 2 |
+| `deep` | Twice standard | Up to 4 |
+| `inspect` | Three times standard | Up to 6 |
 
-- **What MeetingAI itself does**: Video decoding, change/flash detection, Whisper speech transcription, and caching run **100% locally** on your machine. MeetingAI sends zero telemetry and uploads zero media. The only network request MeetingAI makes is during `meetingai setup` to download Whisper weights from Hugging Face (configurable via `HF_ENDPOINT`; you can also place a pre-downloaded CTranslate2 model under `<MEETINGAI_HOME>/models/<model_name>/`).
-- **What your AI agent sees**: When your coding agent opens `brief.md`, `sheet-*.jpg`, or `look` crops, those selected text and images are sent to your agent's model provider under your agent's privacy policy.
-- **Cleaning sensitive recordings**: Delete any managed run immediately with `meetingai cache clear <run_id>`, or wipe all managed runs and stage caches with `meetingai cache clear --all`. Runs created via `--out DIR` live in `DIR/runs/` and must be deleted manually.
+### Pick the right OBS recording and microphone
 
----
+If your first track is a mix and the second is the microphone, point MeetingAI at your existing recording folder. Audio tracks start at zero.
 
-## Configuration & Environment Variables
+```sh
+meetingai config set recordings-dir "./recordings"
+meetingai config set recordings-audio-track 1
+meetingai config show
+meetingai brief --latest
+```
 
-| Variable | Purpose |
+- `--latest` checks the configured folder, otherwise the active OBS profile, then system video and desktop folders. Use `--latest "./recordings"` for a one-time override. Supply a file path if nothing changed in the last 30 minutes or the two newest candidates are within five seconds of each other.
+- The microphone preference applies within the designated folder. `meetingai brief "demo.mkv" --audio-track 1 --lang en` pins a track and language for one run. Set `recordings-audio-track` or `recordings-dir` to `auto` to reset that preference.
+- If speech is missing despite audible activity, check the warning and selected track. Automatic selection can check other tracks. A numeric `--audio-track` stays pinned. MeetingAI can recheck repetitive speech once. Tentative excerpts stay outside the transcript and must be verified before acting.
+
+## Privacy and storage
+
+MeetingAI decodes video, analyzes frames and transcribes speech locally. `setup` downloads model weights. An agent may forward any text and images it reads to its model provider. Check the content before sharing it.
+
+- `meetingai brief "demo.mp4" --sensitive` skips shared stages, resume files and retained full keyframes. Local briefs, transcripts, previews and requested zooms persist **without encryption or redaction**. Private runs are excluded from automatic and bulk cleanup. For a single default private run, use `meetingai cache clear` followed by the full `p-…` ID printed on the receipt.
+- `--no-cache` bypasses reuse and still writes results. `--out DIR` puts results under `DIR/runs/` or `DIR/private/` for you to manage. Ordinary custom runs can use shared stages. Pass the run directory to `look`.
+- `meetingai cache list` shows managed runs. Use `meetingai cache clear <run_id>` for one. Normal runs are subject to automatic cleanup after 14 days or when the cache exceeds 5 GB.
+
+<details>
+<summary>Configuration and scripting</summary>
+
+| Setting | Purpose |
 | --- | --- |
-| `MEETINGAI_HOME` (or `MEETINGAI_CACHE_DIR`) | Override cache & model directory (default: OS cache dir via `platformdirs`) |
-| `MEETINGAI_FFMPEG` / `MEETINGAI_FFPROBE` | Explicit paths to `ffmpeg` and `ffprobe` binaries |
-| `HF_ENDPOINT` | Custom Hugging Face mirror used during `meetingai setup` |
-| `MEETINGAI_ASR_FACTORY` | Test-only opt-in hook (`module:Class`) to inject a custom ASR backend; loads from caller environment — do not set on untrusted projects |
+| `MEETINGAI_HOME` or `MEETINGAI_CACHE_DIR` | Cache, models and settings |
+| `MEETINGAI_RECORDINGS_DIR` | Override the configured recording directory |
+| `MEETINGAI_FFMPEG` and `MEETINGAI_FFPROBE` | Paths to the two binaries |
+| `HF_ENDPOINT` | Model download endpoint |
 
-## Exit Codes
+Use `meetingai brief --help` for options. Add `--json` for machine-readable results. `brief --json` includes paths and transcript content. Prefer the text receipt for agent workflows.
 
-All commands support `--json` (single-line ASCII-escaped JSON to stdout, including structured errors).
-
-| Code | Meaning |
+| Exit | Meaning |
 | --- | --- |
-| `0` | Success (`complete` or `partial` — check `Status` when `partial`) |
-| `2` | Invalid arguments, missing file/target, source video changed, permission denied, or `--latest` needs confirmation |
-| `3` | Missing `ffmpeg`/`ffprobe`, missing speech model, or `doctor` reported `SETUP NEEDED` |
-| `4` | Unreadable, damaged, or still-recording video file |
-| `5` | Disk full or unexpected internal error |
+| 0 | Complete or partial result. Check status and warnings. |
+| 2 | Check arguments, path, recording selection, source changes or permissions. |
+| 3 | Missing tool or speech model. Run `meetingai doctor`. |
+| 4 | Unreadable or unfinished recording |
+| 5 | Disk full or internal error |
 
----
+</details>
 
-## Development & Evaluation
+## Reproduce the visual benchmark
 
-```text
+Seven silent synthetic recordings contain 14 overlays lasting 0.3–1.5 seconds. This local run compared 2.1.0 with the [frozen 0.1.0 baseline](eval/baseline-v1.json).
+
+| Version and mode | Detected | False alarms | In overview | Including planned details | Overview frames |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0.1.0 (A) | 7/14 | 0 | 7/14 | 7/14 | 27 |
+| 2.1.0 standard (C) | 14/14 | 0 | 13/14 | 14/14 | 27 |
+| 2.1.0 deep (D) | 14/14 | 0 | 14/14 | 14/14 | 43 |
+
+One standard-mode event needed a detail image for coverage. These checks measure detection, timing and crop geometry. They cannot establish text legibility, speech accuracy, agent comprehension or token savings. See the [evaluation guide](eval/README.md) for the scoring rules and human review protocol.
+
+From a checkout with the CLI installed, use fresh output filenames.
+
+```sh
+meetingai eval run --variant C --out standard.json
+meetingai eval run --variant D --out deep.json
+meetingai eval compare eval/baseline-v1.json standard.json deep.json
+```
+
+### Development
+
+```sh
 uv venv --python 3.12 .venv
 uv pip install --python .venv -e ".[dev]"
 uv run --no-project --python .venv ruff check src tests
@@ -188,8 +148,4 @@ uv run --no-project --python .venv ruff format --check src tests
 uv run --no-project --python .venv pytest -q
 ```
 
-See [eval/README.md](eval/README.md) for the agent comprehension and flash-detection evaluation rubric.
-
-## License
-
-[MIT](LICENSE)
+[MIT License](LICENSE)

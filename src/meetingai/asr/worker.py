@@ -18,7 +18,9 @@ from ..errors import MeetingAIError
 from ..models import Segment, Word
 from . import cuda
 from .engine import RATE, installed, missing_model, model_path, precision
-from .terms import MAX_NEW_TOKENS, MAX_PROMPT_CHARS, MAX_PROMPT_TOKENS
+from .repetition import review_loops
+
+MAX_NEW_TOKENS = 352
 
 
 def _watch_parent(pid: int) -> None:
@@ -91,19 +93,13 @@ class Whisper:
         self.batch_size = 16 if device == "cuda" else 4
         self.smoke = smoke
 
-    def transcribe(self, pcm: np.ndarray, *, lang: str, prompt: str) -> tuple[list[Segment], str]:
+    def transcribe(self, pcm: np.ndarray, *, lang: str) -> tuple[list[Segment], str]:
         if lang == "auto":
             lang = detect_language(self.model, pcm)
             if not lang:
                 return [], ""
         if lang not in self.model.supported_languages:
             raise MeetingAIError("invalid_args", f"Unsupported language: {lang}.")
-        prompt = prompt[:MAX_PROMPT_CHARS]
-        while (
-            len(self.model.hf_tokenizer.encode(prompt, add_special_tokens=False).ids)
-            > MAX_PROMPT_TOKENS
-        ):
-            prompt = prompt[:-1]
         raw, info = self.pipeline.transcribe(
             pcm,
             language=lang,
@@ -113,16 +109,41 @@ class Whisper:
             beam_size=1,
             vad_filter=not self.smoke,
             word_timestamps=True,
-            initial_prompt=prompt or None,
             max_new_tokens=MAX_NEW_TOKENS,
         )
         segments = [item for s in raw if (item := _segment(s, pcm))]
+        if not self.smoke:
+            segments = review_loops(segments, pcm, lambda clip: self._retry(clip, lang))
         language = info.language
         if language in ("en", "zh"):
             text = " ".join(s.text for s in segments)
             if re.search(r"[\u4e00-\u9fff]", text) and re.search("[A-Za-z]{2,}", text):
                 language = "zh+en"
         return segments, language
+
+    def _retry(self, pcm: np.ndarray, lang: str) -> list[Segment]:
+        raw, _ = self.pipeline.transcribe(
+            pcm,
+            language=lang,
+            task="transcribe",
+            batch_size=1,
+            chunk_length=30,
+            clip_timestamps=[{"start": 0, "end": len(pcm) / RATE}],
+            beam_size=3,
+            vad_filter=False,
+            word_timestamps=True,
+            max_new_tokens=MAX_NEW_TOKENS,
+        )
+        return [item for s in raw if (item := _segment(s, pcm))]
+
+    def review(self, pcm: np.ndarray, *, lang: str) -> list[Segment]:
+        from .recovery import probe_speech
+
+        if lang == "auto":
+            lang = detect_language(self.model, pcm)
+        if not lang or lang not in self.model.supported_languages:
+            return []
+        return probe_speech(self, pcm, lang=lang)
 
 
 def _engine(model: str, device: str, smoke: bool):
@@ -136,6 +157,23 @@ def _engine(model: str, device: str, smoke: bool):
 
 def main() -> int:
     mode = sys.argv[1]
+    if mode == "voice":
+        from faster_whisper.vad import get_speech_timestamps
+
+        scores = []
+        while raw := sys.stdin.buffer.read(4):
+            n = int.from_bytes(raw, "little")
+            if n > RATE * 40:
+                return 2
+            pcm = (
+                np.frombuffer(sys.stdin.buffer.read(n * 2), dtype="<i2").astype(np.float32) / 32768
+            )
+            spans = get_speech_timestamps(
+                pcm, min_speech_duration_ms=160, min_silence_duration_ms=200, speech_pad_ms=0
+            )
+            scores.append(sum(s["end"] - s["start"] for s in spans))
+        print(json.dumps(scores))
+        return 0
     if mode != "probe":
         model, device, parent = sys.argv[2:]
         parents = {int(parent)}
@@ -161,11 +199,13 @@ def main() -> int:
                 return 1
             if engine is None:
                 engine = _engine(model, device, mode == "smoke")
-            segments, language = engine.transcribe(
-                np.frombuffer(block, dtype=np.float32),
-                lang=header["lang"],
-                prompt=header["prompt"],
-            )
+            pcm = np.frombuffer(block, dtype=np.float32)
+            if header.get("review"):
+                review = getattr(engine, "review", None)
+                segments = review(pcm, lang=header["lang"]) if review else []
+                language = ""
+            else:
+                segments, language = engine.transcribe(pcm, lang=header["lang"])
             response = {"segments": [asdict(s) for s in segments], "language": language}
         except MeetingAIError as exc:
             response = {"code": exc.code, "message": exc.message, "fix": exc.fix}

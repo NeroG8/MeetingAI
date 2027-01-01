@@ -149,15 +149,23 @@ def _distinct(previous, image: Image.Image) -> np.ndarray | None:
     sample = np.asarray(image.resize((96, 54), Image.Resampling.BOX), dtype=np.int16)
     if previous is not None:
         diff = np.abs(previous - sample)
-        if diff.mean() < 1 and np.count_nonzero(diff.max(axis=2) > 24) < 12:
+        # Keep high-contrast changes even for small status indicators.
+        if diff.mean() < 1 and np.count_nonzero(diff.max(axis=2) > 24) < 12 and diff.max() < 52:
             return None
     return sample
 
 
-def _render(video: VideoMeta, view: _View, fps: float, limit: int, notices: list[str]):
+def _render(
+    video: VideoMeta, view: _View, fps: float, limit: int, notices: list[str], keep_all=False
+):
     times = list(islice(view.times(fps), min(limit + 1, video.duration_ms)))
     previewed = len(times) > limit
-    if previewed:
+    if previewed and keep_all:
+        n = math.ceil((view.end - view.start) * min(fps, 1000) / 1000)
+        indexes = set(np.linspace(0, n - 1, limit, dtype=int))
+        times = [t for i, t in enumerate(view.times(fps)) if i in indexes]
+        notices.append(f"Showing {limit} of {n} requested samples.")
+    elif previewed:
         # First pass uses tiny cropped previews. Keep only timestamps, then
         # seek to the evenly spaced survivors at native resolution.
         unique, previous = [], None
@@ -178,7 +186,7 @@ def _render(video: VideoMeta, view: _View, fps: float, limit: int, notices: list
     previous = None
     for t, frame in zip(times, media.extract_frames(video, times), strict=True):
         image = frame.crop(view.box)
-        if not previewed and len(times) > 1:
+        if not keep_all and not previewed and len(times) > 1:
             sample = _distinct(previous, image)
             if sample is None:
                 continue
@@ -204,6 +212,7 @@ def look(
     crop: str = "auto",
     fps: float = 3.0,
     max_frames: int = 12,
+    keep_all: bool = False,
 ) -> dict:
     if not targets or max_frames < 1 or not math.isfinite(fps) or fps <= 0:
         raise MeetingAIError("invalid_args", "Supply targets and positive --fps and --max-frames.")
@@ -211,7 +220,7 @@ def look(
     manifest = store.read_json(run / "manifest.json")
     if not manifest or manifest.get("schema_version") != SCHEMA_VERSION:
         raise MeetingAIError("invalid_args", "Invalid or incompatible run manifest.")
-    with store.video_lock(manifest["fingerprint"]):
+    with store.run_lock(run, manifest):
         if not (run / "manifest.json").exists():
             raise MeetingAIError("target_not_found", f"Run not found: {run_or_dir}")
         video = VideoMeta(**manifest["video"])
@@ -233,8 +242,8 @@ def look(
         paths, scales, timestamps, notices = [], [], [], []
         written: list[Path] = []
         for view in views:
-            for t, data, scale in _render(video, view, fps, max_frames, notices):
-                suffix = store.cache_key(view.target, crop, fps, max_frames, t)[:10]
+            for t, data, scale in _render(video, view, fps, max_frames, notices, keep_all):
+                suffix = store.cache_key(view.target, crop, fps, max_frames, t, keep_all)[:10]
                 filename = f"look_{_safe(view.target)}_{_safe(crop)}_{suffix}.jpg"
                 path = output / filename
                 store.atomic_write(path, data)

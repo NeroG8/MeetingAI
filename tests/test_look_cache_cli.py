@@ -136,31 +136,36 @@ def test_out_directory_and_exact_receipt(cli, make_video, tmp_path):
     assert run.exists()
 
 
+def test_retired_speech_flag_is_rejected(cli):
+    error = _error(cli, "invalid_args", 2, "brief", "example.mp4", "--terms", "custom")
+    assert "--terms" in error["message"]
+
+
 def test_stage_cache_reuse_rename_and_precise_clear(cli, make_video, monkeypatch):
     monkeypatch.setattr(engine, "installed", lambda model: True)
     video = make_video(audio=True)
-    prompts = []
+    languages = []
 
     def fake(audio, **options):
-        prompt = options["prompt"]
-        prompts.append(prompt)
+        assert "prompt" not in options
+        languages.append(options["lang"])
         segment = Segment(200, 800, "Look here", [Word(321, 500, "Look")], low_confidence=True)
         return engine.AsrResult([segment], "en", "small", "cpu", "int8")
 
     monkeypatch.setattr(engine, "transcribe", fake)
-    first = _ok(cli, "brief", video, "--terms", "one")
+    first = _ok(cli, "brief", video, "--lang", "auto")
     assert not first["cached"]
     assert first["stage_hits"] == {"scan": False, "asr": False}
     md = (Path(first["run_dir"]) / "brief.md").read_text(encoding="utf-8")
     assert "Look here (?)" in md and "`[00:00.3]` Spoken cue" in md
     monkeypatch.setattr(scan, "scan_video", lambda *_: pytest.fail("scan repeated"))
-    second = _ok(cli, "brief", video, "--terms", "two")
+    second = _ok(cli, "brief", video, "--lang", "en")
     assert second["stage_hits"] == {"scan": True, "asr": False}
     assert second["run_id"] != first["run_id"]
     renamed = video.rename(video.with_name("renamed.mkv"))
-    third = _ok(cli, "brief", renamed, "--terms", "two")
+    third = _ok(cli, "brief", renamed, "--lang", "en")
     assert third["cached"] and third["video"]["path"] == str(renamed)
-    assert third["fingerprint"] == first["fingerprint"] and prompts == ["one", "two"]
+    assert third["fingerprint"] == first["fingerprint"] and languages == ["auto", "en"]
     assert len(_ok(cli, "cache", "list")["runs"]) == 3
     _error(cli, "invalid_args", 2, "cache", "clear")
     _error(cli, "invalid_args", 2, "cache", "clear", "--all", first["run_id"])
