@@ -19,11 +19,10 @@ from .. import config, store
 from ..errors import MeetingAIError
 from ..media import AudioDecodeError
 from ..models import Segment, Word
-from . import cuda
+from . import MODELS, cuda
 
 RATE = 16_000
 CHUNK_SAMPLES = 120 * RATE
-MODELS = ("large-v3-turbo", "small", "base", "tiny")
 
 
 class AsrEngine(Protocol):

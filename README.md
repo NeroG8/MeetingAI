@@ -1,6 +1,6 @@
 # MeetingAI
 
-[![Stable v2.1.0](https://img.shields.io/badge/release-v2.1.0-16825d.svg)](https://github.com/NeroG8/MeetingAI/releases/tag/v2.1.0)
+[![Stable v2.2.0](https://img.shields.io/badge/release-v2.2.0-16825d.svg)](https://github.com/NeroG8/MeetingAI/releases/tag/v2.2.0)
 [![CI](https://github.com/NeroG8/MeetingAI/actions/workflows/ci.yml/badge.svg)](https://github.com/NeroG8/MeetingAI/actions/workflows/ci.yml)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![License MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -22,14 +22,14 @@ Use Python 3.10+ and [uv](https://docs.astral.sh/uv/). Install FFmpeg with FFpro
 Replace `demo.mp4` with a local `.mp4`, `.mkv`, `.mov`, `.webm` or `.avi` file. This first run works without a speech model.
 
 ```sh
-uv tool install https://github.com/NeroG8/MeetingAI/releases/download/v2.1.0/meetingai-2.1.0-py3-none-any.whl
+uv tool install https://github.com/NeroG8/MeetingAI/releases/download/v2.2.0/meetingai-2.2.0-py3-none-any.whl
 meetingai --version
 meetingai brief "demo.mp4" --no-speech
 ```
 
 Open the `brief.md` and `sheet-*.jpg` paths printed by the command. Each sheet shows up to nine labeled frames. Keep the original recording available for zooms. If the command is missing after installation, run `uv tool update-shell` and reopen the terminal.
 
-**For narration**, download and test a local Whisper model once. By default `setup` chooses `small` on CPU or `large-v3-turbo` on CUDA. For NVIDIA GPU libraries on Windows or Linux, you can install the CUDA extra with Git using `uv tool install "meetingai[cuda] @ git+https://github.com/NeroG8/MeetingAI.git@v2.1.0"`.
+**For narration**, download and test a local Whisper model once. By default `setup` chooses `small` on CPU or `large-v3-turbo` on CUDA. For NVIDIA GPU libraries on Windows or Linux, you can install the CUDA extra with Git using `uv tool install "meetingai[cuda] @ git+https://github.com/NeroG8/MeetingAI.git@v2.2.0"`.
 
 ```sh
 meetingai setup
@@ -41,11 +41,11 @@ meetingai brief "demo.mp4"
 
 > Check my latest screen recording. Find the warning that appears when I turn the camera and quote the message with its timestamp.
 
-## What changed in 2.1.0
+## What changed in 2.2.0
 
-- **Camera motion.** The detector checks whether a short-lived overlay stays in place as the scene moves and combines neighboring fragments with matching timing. A flash is a candidate to inspect. Faint overlays can be missed and scenery can still trigger a match.
-- **Spoken directions.** Chinese and English cues guide frame selection. With word timings, “click the top right, then check the bottom left” can yield two distinct crops. Camera, drag and sensitivity cues can trigger a motion sequence.
-- **Upgrading from 0.1.0.** If you installed with `uv tool`, repeat the install command above with `--force` after `install`. Refresh the skill too. Remove `--terms` from old scripts. The first run rescans the video. Compatible 2.0.2 speech stages can still be reused.
+- **Automatic replay.** If you say “that landing looked odd” after the character stops, MeetingAI can search up to four seconds back and take a closer look at the original video. It selects up to six frames around the movement. With no reliable narration it can check a brief pause during sustained motion.
+- **Faster everyday commands.** Help, configuration and cache commands skip loading the image and speech engines. Long recordings reuse aligned speech cues and look up nearby changes by time. Missing track durations are measured in one streaming pass.
+- **Upgrading.** For an existing `uv tool` installation, add `--force` after `install` in the command above. Refresh the skill too. Your first run rebuilds the brief and can reuse compatible scan and speech data from 2.1.0. Remove `--terms` from any 0.1.0 scripts.
 
 ## Find the right moment
 
@@ -62,11 +62,15 @@ meetingai look 7f3a9c21 01:10-01:11 --fps 8 --max-frames 8 --keep-all
 
 `--crop` accepts `auto`, `full`, positions such as `top-right` or percentages `X:Y:W:H`. Optional OCR uses Windows OCR or Tesseract on `PATH`. Verify important text against the image. `--keep-all` retains similar samples within the frame limit.
 
+### When to open a replay
+
+Look under `Automatic replay` for the spoken time, the estimated time of the movement and the matching `evidence/S*.jpg`. For example, a comment at 00:05.500 might point to a stop near 00:03.000. The speech timestamp stays unchanged. If the strip is inconclusive, use the suggested `look` command to inspect a denser sequence.
+
+A pause may come from recording or an intentional stop. Faint overlays, small movements, busy backgrounds and late narration can produce a missed or unrelated result. Check the original before diagnosing a bug.
+
 ### Choose how many images to review
 
-**Automatic replay in the 2.2.0.dev0 checkout** is a development feature beyond the 2.1.0 download above. Try saying “that landing looked odd” a few seconds after the character stops. MeetingAI searches up to four seconds back from your words and resamples the original video at low resolution. Without narration it can also check a brief pause surrounded by motion. Look under `Automatic replay` for a strip of up to six frames and a timed `look` command. Timing is approximate. A pause may be a recording artifact. Small movements, busy backgrounds and late narration can lead to missed or unrelated moments.
-
-Replays share the detail image limits below. Lite skips replays. Standard, deep and inspect check at most one, two and three windows per recording, respectively. The first run rebuilds the brief and can reuse compatible scan and speech caches.
+Replays count toward the detail image limits below. Lite skips replays. Standard, deep and inspect check at most one, two and three windows per recording, respectively.
 
 `--mode auto` uses activity and narration to choose `lite`, `standard` or `deep`. Request `inspect` explicitly. To limit the overview, try `meetingai brief "demo.mp4" --mode deep --max-frames 18`.
 
@@ -124,13 +128,13 @@ Use `meetingai brief --help` for options. Add `--json` for machine-readable resu
 
 ## Reproduce the visual benchmark
 
-Seven silent synthetic recordings contain 14 overlays lasting 0.3–1.5 seconds. This local run compared 2.1.0 with the [frozen 0.1.0 baseline](eval/baseline-v1.json).
+Seven silent synthetic recordings contain 14 overlays lasting 0.3–1.5 seconds. This local run compared 2.2.0 with the [frozen 0.1.0 baseline](eval/baseline-v1.json).
 
 | Version and mode | Detected | False alarms | In overview | Including planned details | Overview frames |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | 0.1.0 (A) | 7/14 | 0 | 7/14 | 7/14 | 27 |
-| 2.1.0 standard (C) | 14/14 | 0 | 13/14 | 14/14 | 27 |
-| 2.1.0 deep (D) | 14/14 | 0 | 14/14 | 14/14 | 43 |
+| 2.2.0 standard (C) | 14/14 | 0 | 13/14 | 14/14 | 27 |
+| 2.2.0 deep (D) | 14/14 | 0 | 14/14 | 14/14 | 43 |
 
 One standard-mode event needed a detail image for coverage. These checks measure detection, timing and crop geometry. They cannot establish text legibility, speech accuracy, agent comprehension or token savings. See the [evaluation guide](eval/README.md) for the scoring rules and human review protocol.
 

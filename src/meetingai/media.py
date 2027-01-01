@@ -139,38 +139,45 @@ def _is_vfr(stream: dict, packets: list[dict]) -> bool:
     return len(gaps) > 3 and max(gaps[:-2]) - min(gaps[:-2]) > 2
 
 
-def _probe_stream_end_ms(path: Path, selector: str, start: int, fps: float = 0.0) -> int:
+def _probe_stream_ends(path: Path, rates: dict[int, float], start: int) -> dict[int, int]:
+    """Resolve all missing track durations with one streaming pass over packet timestamps."""
     cmd = [
         find_tool("ffprobe"),
         "-v",
         "error",
-        "-select_streams",
-        selector,
         "-show_entries",
-        "packet=pts_time,duration_time",
+        "packet=stream_index,pts_time,duration_time",
         "-of",
-        "json",
+        "compact=p=1:nk=1",
         str(path),
     ]
-    res = subprocess.run(cmd, capture_output=True, check=False)
-    if res.returncode:
-        return 0
-    try:
-        packets = json.loads(res.stdout).get("packets", [])
-    except ValueError:
-        return 0
-    if not packets:
-        return 0
-    best = 0
-    for packet in packets:
-        pts = _ms(packet.get("pts_time"), -1)
-        dur = _ms(packet.get("duration_time"), 0)
-        if pts >= 0:
-            end = pts - start + (dur if dur > 0 else (int(1000 / fps) if fps > 0 else 0))
-            best = max(best, end)
-    if best > 0:
-        return best
-    return int(len(packets) * 1000 / fps) if fps > 0 else 0
+    counts = dict.fromkeys(rates, 0)
+    ends = dict.fromkeys(rates, 0)
+    with subprocess.Popen(
+        cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding="utf-8", errors="replace"
+    ) as proc:
+        for line in proc.stdout:
+            # packet|stream_index|pts_time|duration_time[|side data ...]
+            fields = line.split("|", 4)
+            if len(fields) < 4 or fields[0] != "packet" or not fields[1].isdecimal():
+                continue
+            index = int(fields[1])
+            if index not in rates:
+                continue
+            counts[index] += 1
+            pts = _ms(fields[2], -1)
+            if pts < 0:
+                continue
+            duration = _ms(fields[3])
+            if duration <= 0:
+                duration = int(1000 / rates[index]) if rates[index] > 0 else 0
+            ends[index] = max(ends[index], pts - start + duration)
+        if proc.wait():
+            return {}
+    for index, fps in rates.items():
+        if not ends[index] and fps > 0:
+            ends[index] = int(counts[index] * 1000 / fps)
+    return ends
 
 
 def probe(path: Path) -> VideoMeta:
@@ -224,11 +231,13 @@ def probe(path: Path) -> VideoMeta:
     fps = _rate(video.get("avg_frame_rate", "0")) or _rate(video.get("r_frame_rate", "0"))
     audio_streams = [s for s in streams if s.get("codec_type") == "audio"]
     video_duration = _end_ms(video, start, 0)
+    audio_ends = {s["index"]: _end_ms(s, start, 0) for s in audio_streams}
+    missing = {i: 0.0 for i, end in audio_ends.items() if end <= 0}
+    if video_duration <= 0 and (audio_streams or container_duration <= 0):
+        missing[video["index"]] = fps
+    measured = _probe_stream_ends(path, missing, start) if missing else {}
     if video_duration <= 0:
-        if audio_streams or container_duration <= 0:
-            video_duration = _probe_stream_end_ms(path, "v:0", start, fps)
-        if video_duration <= 0:
-            video_duration = container_duration
+        video_duration = measured.get(video["index"]) or container_duration
     if video_duration <= 0:
         raise _incomplete(path)
     rotation = next(
@@ -246,11 +255,9 @@ def probe(path: Path) -> VideoMeta:
     tracks = []
     for stream in audio_streams:
         offset = _ms(stream.get("start_time"), start) - start
-        end = _end_ms(stream, start, 0)
+        end = audio_ends[stream["index"]]
         if end <= 0:
-            end = _probe_stream_end_ms(path, f"a:{len(tracks)}", start) or max(
-                container_duration, video_duration
-            )
+            end = measured.get(stream["index"]) or max(container_duration, video_duration)
         tracks.append(
             AudioTrackInfo(
                 len(tracks),
@@ -433,7 +440,10 @@ def select_audio_track(video: VideoMeta, track: str = "auto") -> int:
         raise AudioDecodeError("audio decode failed")
     if len(video.audio_tracks) == 1:
         return video.audio_tracks[0].index
-    samples = {t.index: _track_sample(video, t) for t in video.audio_tracks}
+    # Keep the track order for score ties, and leave room for the simultaneous video scan.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        clips = pool.map(lambda track: _track_sample(video, track), video.audio_tracks)
+        samples = {t.index: clip for t, clip in zip(video.audio_tracks, clips, strict=True)}
     active = {i: s for i, s in samples.items() if s.size and np.any(s)}
     if active:
         speech = _voice_scores(list(active.values()))

@@ -304,6 +304,7 @@ def run_brief(
             with _stage(timings, "replay", "Checking motion cues..."):
                 replays = evidence.prepare_replays(meta, result, segments, resolved_mode)
             with _stage(timings, "keyframes", "Selecting frames..."):
+                matched = keyframes.contextual_cues(segments, result.events)
                 frames, unchanged = keyframes.select_frames(
                     result,
                     meta.visual_duration_ms,
@@ -311,6 +312,7 @@ def run_brief(
                     mode=resolved_mode,
                     max_frames=max_frames,
                     replay_times=tuple(r.anchor_ms for r in replays),
+                    spoken=matched,
                 )
             # A failed transcription or transient CPU fallback must not reserve
             # the reusable ID. The next invocation should retry cleanly.
@@ -366,8 +368,10 @@ def run_brief(
                         sensitive=sensitive,
                         pointers=getattr(result, "pointers", []),
                     )
-                    run.evidence = evidence.render(pending, run, replays)
-                    brief.write_brief(pending, run)
+                    # Detail-only terms belong in the brief, not the overview frame budget.
+                    spoken = evidence._contextual_cues(run, matched)
+                    run.evidence = evidence.render(pending, run, replays, spoken=spoken)
+                    brief.write_brief(pending, run, spoken)
                 _unchanged(meta, fingerprint)
                 _save_stages(keys, hits, result, transcript, details)
                 timings["total"] = _now() - start

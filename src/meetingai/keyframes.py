@@ -133,6 +133,8 @@ def contextual_cues(
     segments: list[Segment], events: list[Event], *, once_per_clause=False
 ) -> list[tuple[int, int, Segment, str]]:
     """Pair a word time with a visual target and its local clause."""
+    if not segments:
+        return []
     flashes = sorted((e for e in events if e.kind == "flash"), key=lambda e: e.start_ms)
     starts = [e.start_ms for e in flashes]
     targets = []
@@ -309,6 +311,7 @@ def select_frames(
     mode: str = "auto",
     max_frames: int = 0,
     replay_times: tuple[int, ...] = (),
+    spoken=None,
 ) -> tuple[list[Frame], list[UnchangedSpan]]:
     normal = frame_budget(duration_ms)
     budget = {"lite": (normal + 1) // 2, "deep": normal * 2, "inspect": normal * 3}.get(
@@ -319,7 +322,9 @@ def select_frames(
     count = (budget + 1) // 2
     buckets = [b * duration_ms // count for b in range(count + 1)]
     stop = duration_ms - 1500 if duration_ms > 8000 else duration_ms
-    cue_times = sorted(t for _, t, _ in cue_targets(segments, scan.events))
+    if spoken is None:
+        spoken = contextual_cues(segments, scan.events)
+    cue_times = sorted(t for _, t, _, _ in spoken)
     if (
         any(stop <= t < duration_ms for t in replay_times)
         or mode in {"deep", "inspect"}

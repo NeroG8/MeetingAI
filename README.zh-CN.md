@@ -1,6 +1,6 @@
 # MeetingAI
 
-[![Stable v2.1.0](https://img.shields.io/badge/release-v2.1.0-16825d.svg)](https://github.com/NeroG8/MeetingAI/releases/tag/v2.1.0)
+[![Stable v2.2.0](https://img.shields.io/badge/release-v2.2.0-16825d.svg)](https://github.com/NeroG8/MeetingAI/releases/tag/v2.2.0)
 [![CI](https://github.com/NeroG8/MeetingAI/actions/workflows/ci.yml/badge.svg)](https://github.com/NeroG8/MeetingAI/actions/workflows/ci.yml)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](pyproject.toml)
 [![License MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -22,14 +22,14 @@ MeetingAI 提供本地命令行工具和可选的 [Agent Skill](skills/meetingai
 把 `demo.mp4` 换成本地录屏路径。支持 `.mp4`、`.mkv`、`.mov`、`.webm` 和 `.avi`。第一次可以只看画面，跳过语音模型下载。
 
 ```sh
-uv tool install https://github.com/NeroG8/MeetingAI/releases/download/v2.1.0/meetingai-2.1.0-py3-none-any.whl
+uv tool install https://github.com/NeroG8/MeetingAI/releases/download/v2.2.0/meetingai-2.2.0-py3-none-any.whl
 meetingai --version
 meetingai brief "demo.mp4" --no-speech
 ```
 
 打开命令输出中列出的 `brief.md` 和 `sheet-*.jpg`。每张拼图最多有九帧，每帧都有编号。后续放大需要用到原视频，请保留原文件。如果安装后找不到命令，运行 `uv tool update-shell` 并重新打开终端。
 
-**录屏里有讲解时**，先下载 Whisper 模型并做一次本地自检。`setup` 默认在 CPU 上选用 `small`，在 CUDA 上选用 `large-v3-turbo`。Windows 或 Linux 的 NVIDIA 用户也可以通过 Git 安装带 CUDA 运行库的版本，命令是 `uv tool install "meetingai[cuda] @ git+https://github.com/NeroG8/MeetingAI.git@v2.1.0"`。
+**录屏里有讲解时**，先下载 Whisper 模型并做一次本地自检。`setup` 默认在 CPU 上选用 `small`，在 CUDA 上选用 `large-v3-turbo`。Windows 或 Linux 的 NVIDIA 用户也可以通过 Git 安装带 CUDA 运行库的版本，命令是 `uv tool install "meetingai[cuda] @ git+https://github.com/NeroG8/MeetingAI.git@v2.2.0"`。
 
 ```sh
 meetingai setup
@@ -41,11 +41,11 @@ meetingai brief "demo.mp4"
 
 > 看一下我刚录的视频。转镜头的时候右上角闪了一条警告，帮我找出原文和时间点。
 
-## 2.1.0 有哪些变化
+## 2.2.0 有哪些变化
 
-- **镜头移动时识别弹窗。** 当背景持续移动，检测器会检查短暂出现的内容是否停留在屏幕的固定位置，并合并出现时间吻合的相邻片段。检测到的闪现仍需核实，浅色提示可能漏检，移动的场景也可能引起误报。
-- **按讲解选画面。** 中文和英文提示都能引导选帧。有逐词时间戳时，一句“先点右上角，再看左下角”可以对应两处特写。提到镜头、拖拽或灵敏度时，工具还可能生成一组连续画面。
-- **从 0.1.0 升级。** 如果之前用 `uv tool` 安装，在上面的安装命令里把 `--force` 加在 `install` 后面，再更新技能。请从旧脚本中移除 `--terms`。升级后首次处理旧录屏会重新扫描画面，兼容的 2.0.2 语音缓存仍可复用。
+- **自动回看。** 角色停住后，你可以说“刚才落地有点怪”。MeetingAI 会在讲解前最多四秒内寻找相关动作，重新读取原视频，挑出前后最多六张画面。如果没有可靠的讲解，它还可以复查持续运动中短暂静止又恢复的片段。
+- **减少重复工作。** 查看帮助、配置或缓存时，不再加载图像和语音处理模块。长录屏只需对齐一次讲解和画面，再按时间查找附近的变化。缺少时长信息时，一次扫描即可检查多条音视频轨道。
+- **从旧版升级。** 如果之前用 `uv tool` 安装，请在上面的安装命令中把 `--force` 加在 `install` 后面，并同步更新技能。首次使用会重新生成简报，兼容的 2.1.0 画面扫描和语音转写缓存仍可复用。使用 0.1.0 旧脚本的用户还需移除 `--terms`。
 
 ## 找到要看的那一刻
 
@@ -62,11 +62,15 @@ meetingai look 7f3a9c21 01:10-01:11 --fps 8 --max-frames 8 --keep-all
 
 `--crop` 支持 `auto`、`full`、`top-right` 等方位，或百分比坐标 `X:Y:W:H`。可选的文字识别使用 Windows OCR 或 `PATH` 中的 Tesseract。重要文字请对照图片核实。`--keep-all` 会在帧数上限内保留相似画面。
 
+### 什么时候看回放
+
+如果简报中出现 `Automatic replay`，可以对照讲解时间、推测的动作时间和对应的 `evidence/S*.jpg`。例如，第 5.5 秒才说出的问题，可能指向第 3 秒附近的动作。原始讲解时间保持不变。看不清时，按简报中的 `look` 命令提取更密集的连续画面。
+
+停顿可能来自录制过程，也可能是主动停手。提示太淡、动作太小、背景复杂或讲解太晚时，工具仍可能找错或漏掉，判断故障前请结合原视频核实。
+
 ### 控制看图数量
 
-**开发版 2.2.0.dev0 的自动回看**（上方 2.1.0 正式版尚未包含）。试着在角色停住几秒后说“刚才落地有点怪”。工具会从讲解位置最多往前找四秒，重新读取原视频的小图，比较动作前后的画面。没有讲解时，它也会检查连续运动中短暂静止又恢复的片段。出现候选时，查看简报的 `Automatic replay` 小节和对应的六格图。时间是估计值，画面停顿也可能来自录制过程。动作太小、背景一直在动或讲解太晚时，仍可能找错或漏掉。可用简报里的 `look` 命令复核。
-
-回看与其他细节图共用下表的数量上限。轻量模式跳过回看，标准、深度和检查模式每段录屏最多分别复查 1、2、3 个时间段。升级后首次处理会重建简报，兼容的画面扫描和语音转写缓存仍可复用。
+回看与其他细节图共用下表的数量上限。轻量模式跳过回看，标准、深度和检查模式每段录屏最多分别复查 1、2、3 个时间段。
 
 默认的 `--mode auto` 会根据画面变化和讲解选择 `lite`、`standard` 或 `deep`。`inspect` 需要手动指定。要限制总览帧数，可以用 `meetingai brief "demo.mp4" --mode deep --max-frames 18`。
 
@@ -124,13 +128,13 @@ MeetingAI 在本地解码视频、分析画面和转写语音。`setup` 会联�
 
 ## 复现画面评测
 
-7 段无声合成录屏共有 14 个持续 0.3 至 1.5 秒的弹窗。下面是本地运行 2.1.0 与[固定的 0.1.0 基线](eval/baseline-v1.json)的对比。
+7 段无声合成录屏共有 14 个持续 0.3 至 1.5 秒的弹窗。下面是本地运行 2.2.0 与[固定的 0.1.0 基线](eval/baseline-v1.json)的对比。
 
 | 版本与模式 | 检出 | 误报 | 总览覆盖 | 含计划生成的细节图 | 总览帧数 |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | 0.1.0 (A) | 7/14 | 0 | 7/14 | 7/14 | 27 |
-| 2.1.0 standard (C) | 14/14 | 0 | 13/14 | 14/14 | 27 |
-| 2.1.0 deep (D) | 14/14 | 0 | 14/14 | 14/14 | 43 |
+| 2.2.0 standard (C) | 14/14 | 0 | 13/14 | 14/14 | 27 |
+| 2.2.0 deep (D) | 14/14 | 0 | 14/14 | 14/14 | 43 |
 
 标准模式有一个弹窗需要靠细节图才能覆盖。测试只检查检出、选帧时间和裁剪范围，无法判断文字是否清晰、转写是否正确、编程助手是否理解需求或节省了多少 token。评分规则和人工盲评方法见[评测指南](eval/README.md)。
 

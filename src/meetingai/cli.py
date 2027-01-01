@@ -22,7 +22,7 @@ class _Parser(argparse.ArgumentParser):
 
 
 def _parser() -> _Parser:
-    from .asr.engine import MODELS
+    from .asr import MODELS
 
     root = _Parser(prog="meetingai", description="Index screen recordings locally.")
     root.add_argument("--version", action="version", version=__version__)
@@ -134,7 +134,7 @@ def _cache(args: argparse.Namespace) -> tuple[dict, str]:
     return result, "\n".join(lines)
 
 
-def _execute(args: argparse.Namespace) -> tuple[dict, str]:
+def _execute(args: argparse.Namespace, *, as_json: bool) -> tuple[dict, str]:
     if args.command == "eval":
         from . import evaluation
 
@@ -174,7 +174,8 @@ def _execute(args: argparse.Namespace) -> tuple[dict, str]:
             max_frames=args.max_frames,
             sensitive=args.sensitive,
         )
-        return result.to_dict(), receipt(result)
+        # Avoid copying the full transcript and all word timings for a text receipt.
+        return (result.to_dict(), "") if as_json else ({}, receipt(result))
     if args.command == "look":
         from .look import look
         from .timecode import format_timecode
@@ -228,7 +229,7 @@ def main(argv: list[str] | None = None) -> int:
     as_json = "--json" in values
     try:
         args = _parser().parse_args(values)
-        data, message = _execute(args)
+        data, message = _execute(args, as_json=as_json)
         print(json.dumps({"ok": True, **data}, ensure_ascii=True) if as_json else message)
         return 0
     except Exception as exc:  # noqa: BLE001 - the CLI must translate unexpected errors to exit 5

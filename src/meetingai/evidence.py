@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import math
 import re
+from bisect import bisect_left, bisect_right
 from io import BytesIO
+from operator import itemgetter
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
@@ -51,9 +53,11 @@ def resolve_mode(mode, result, segments):
     return "standard"
 
 
-def _contextual_cues(run):
+def _contextual_cues(run, matched=None):
     """Include action words even for segments with no pointing phrase."""
-    found = keyframes.contextual_cues(run.segments, run.events)
+    found = (
+        keyframes.contextual_cues(run.segments, run.events) if matched is None else list(matched)
+    )
     seen = {id(s) for _, _, s, _ in found}
     for seg in run.segments:
         if id(seg) not in seen and any(p.search(seg.text) for p in (_CHANGE, _DETAIL, _MOTION)):
@@ -61,8 +65,10 @@ def _contextual_cues(run):
     return sorted(found, key=lambda x: x[0])
 
 
-def cues(run):
-    return [(t, target, s) for t, target, s, _ in _contextual_cues(run)]
+def cues(run, spoken=None):
+    if spoken is None:
+        spoken = _contextual_cues(run)
+    return [(t, target, s) for t, target, s, _ in spoken]
 
 
 def _pointer(run, t):
@@ -80,22 +86,18 @@ def _spoken_region(text):
     return Rect(0, 0, 100, 100), "full view"
 
 
-def _target(run, t, text):
+def _target(run, t, text, changes):
     if _DIRECTIONS.search(text):
         return _spoken_region(text)
     pointer = _pointer(run, t)
     if pointer:
         return Rect(pointer["x"] - 15, pointer["y"] - 15, 30, 30), "possible pointer"
-    local = [
-        e
-        for e in run.events
-        if e.kind in ("change", "scene")
-        and e.bbox
-        and e.bbox.w * e.bbox.h < 5000
-        and abs(e.start_ms - t) <= 900
-    ]
-    if local:
-        return min(local, key=lambda e: abs(e.start_ms - t)).bbox, "local change"
+    lo = bisect_left(changes, t - 900, key=itemgetter(0))
+    hi = bisect_right(changes, t + 900, key=itemgetter(0))
+    if lo < hi:
+        # Preserve the first input event on equal distances, even for unsorted input.
+        _, _, box = min(changes[lo:hi], key=lambda c: (abs(c[0] - t), c[1]))
+        return box, "local change"
     return Rect(0, 0, 100, 100), "full view"
 
 
@@ -114,9 +116,8 @@ def prepare_replays(video, scan, segments, mode):
     if mode == "lite":
         return []
     requests = []
-    for speech, _, segment, text in keyframes.contextual_cues(
-        segments, scan.events, once_per_clause=True
-    ):
+    # Replays use the original word time. Don't match the clause to flashes a second time.
+    for speech, segment, _, text in keyframes._spoken(segments, once_per_clause=True):
         if segment.low_confidence or not 0 <= speech < video.visual_duration_ms:
             continue
         priority = replay.priority(text)
@@ -139,7 +140,7 @@ def prepare_replays(video, scan, segments, mode):
     return replay.find(video, scan, mode, requests, silent=all(s.low_confidence for s in segments))
 
 
-def plan(run: BriefManifest, replays=()) -> list[dict]:
+def plan(run: BriefManifest, replays=(), *, spoken=None) -> list[dict]:
     """One sheet per item, never more than the mode's allowance. No answer labels needed."""
     cap = {"lite": 0, "standard": 2, "deep": 4, "inspect": 6}[run.mode]
     if cap == 0:
@@ -166,7 +167,21 @@ def plan(run: BriefManifest, replays=()) -> list[dict]:
             )
         )
 
-    spoken = _contextual_cues(run)
+    if spoken is None:
+        spoken = _contextual_cues(run)
+    # Retimed visual targets need not follow speech order. Sort only the
+    # lookup tables, leaving candidate and tie-breaking order unchanged.
+    targets = sorted(t for _, t, _, _ in spoken)
+    alerts = sorted(t for _, t, _, text in spoken if keyframes.ALERT.search(text))
+    frame_times = sorted(f.t_ms for f in run.frames)
+    changes = sorted(
+        (e.start_ms, i, e.bbox)
+        for i, e in enumerate(run.events if spoken else ())
+        if e.kind in ("change", "scene") and e.bbox and e.bbox.w * e.bbox.h < 5000
+    )
+    # An alert is covered when more inclusive windows have started than expired.
+    starts = sorted(e.start_ms - 500 for e in flashes)
+    ends = sorted(e.end_ms + 550 for e in flashes)
     for review in replays:
         request = review.request
         candidates.append(
@@ -186,11 +201,9 @@ def plan(run: BriefManifest, replays=()) -> list[dict]:
     # Prioritize flashes with speech nearby and flashes missing in the overview.
     for e in flashes:
         a, b = e.start_ms, e.end_ms
-        nearby = [text for _, target, _, text in spoken if a - 800 <= target <= b + 1500]
-        alert = any(
-            a <= target < b and keyframes.ALERT.search(text) for _, target, _, text in spoken
-        )
-        visible = any(a <= f.t_ms < b for f in run.frames)
+        nearby = bisect_left(targets, a - 800) < bisect_right(targets, b + 1500)
+        alert = bisect_left(alerts, a) < bisect_left(alerts, b)
+        visible = bisect_left(frame_times, a) < bisect_left(frame_times, b)
         if visible and not nearby and run.mode == "standard":
             continue
         # Only the observed onset is guaranteed to be visible at low scan rates.
@@ -210,8 +223,10 @@ def plan(run: BriefManifest, replays=()) -> list[dict]:
         # to entirely different actions, even in the same screen region.
         if any(r.request.cue_ms == speech for r in replays):
             continue
-        rect, source = _target(run, t, text)
-        gap = min((abs(f.t_ms - t) for f in run.frames), default=duration)
+        rect, source = _target(run, t, text, changes)
+        pos = bisect_left(frame_times, t)
+        neighbors = frame_times[max(0, pos - 1) : pos + 1]
+        gap = min((abs(f - t) for f in neighbors), default=duration)
         if _MOTION.search(text) or (not segment.low_confidence and replay.priority(text)):
             # Camera movement is a full-screen phenomenon, even if an inferred
             # pointer or a small HUD change happens to fall near the cue.
@@ -222,7 +237,7 @@ def plan(run: BriefManifest, replays=()) -> list[dict]:
         elif (
             source != "spoken region"
             and keyframes.ALERT.search(text)
-            and any(e.start_ms - 500 <= t <= e.end_ms + 550 for e in flashes)
+            and bisect_right(starts, t) > bisect_left(ends, t)
         ):
             continue
         elif _CHANGE.search(text) or gap > 2000:
@@ -269,9 +284,9 @@ def plan(run: BriefManifest, replays=()) -> list[dict]:
     return sorted(selected, key=lambda item: item["anchor_ms"])
 
 
-def render(directory: Path, run: BriefManifest, replays=()) -> list[dict]:
+def render(directory: Path, run: BriefManifest, replays=(), *, spoken=None) -> list[dict]:
     """Reuse extracted images across strips, retaining only resized crops in memory."""
-    planned = plan(run, replays)
+    planned = plan(run, replays, spoken=spoken)
     jobs = {}
     for i, item in enumerate(planned):
         for t in item["times_ms"]:
@@ -283,7 +298,10 @@ def render(directory: Path, run: BriefManifest, replays=()) -> list[dict]:
     for t, frame in zip(times, media.extract_frames(run.video, times), strict=True):
         for i in jobs[t]:
             item = planned[i]
-            tile = frame.crop(item["box"])
+            # thumbnail() mutates its input. Only the last consumer can reuse
+            # the full source image without a second allocation at native size.
+            full = item["box"] == (0, 0, frame.width, frame.height)
+            tile = frame if full and i == jobs[t][-1] else frame.crop(item["box"])
             tile.thumbnail(
                 (1080, 620) if len(item["times_ms"]) == 1 else (416, 252), Image.Resampling.LANCZOS
             )

@@ -49,7 +49,7 @@ MAX_HIGHLIGHT_FLASHES = 8
 MAX_HIGHLIGHT_CUES = 10
 
 
-def _highlights(run: BriefManifest, flashes: list[Event]) -> list[str]:
+def _highlights(run: BriefManifest, flashes: list[Event], *, spoken=None) -> list[str]:
     shown = flashes
     extra_flashes = 0
     if len(flashes) > MAX_HIGHLIGHT_FLASHES:
@@ -61,7 +61,7 @@ def _highlights(run: BriefManifest, flashes: list[Event]) -> list[str]:
         shown = sorted(ranked[:MAX_HIGHLIGHT_FLASHES], key=lambda e: e.start_ms)
         extra_flashes = len(flashes) - MAX_HIGHLIGHT_FLASHES
     items = [(e.start_ms, _flash(e, _command(run), True)) for e in shown]
-    cues = evidence.cues(run)
+    cues = evidence.cues(run, spoken)
     extra_cues = max(0, len(cues) - MAX_HIGHLIGHT_CUES)
     mentioned = set()
     if extra_cues:
@@ -234,7 +234,7 @@ def _audio_warning(review: dict) -> str:
     )
 
 
-def write_brief(directory: Path, run: BriefManifest) -> None:
+def write_brief(directory: Path, run: BriefManifest, spoken=None) -> None:
     meta = run.video
     review = run.asr.get("review")
     flashes = [e for e in run.events if e.kind == "flash"]
@@ -272,7 +272,7 @@ def write_brief(directory: Path, run: BriefManifest) -> None:
             ),
             "",
             "## Highlights",
-            *_highlights(run, flashes),
+            *_highlights(run, flashes, spoken=spoken),
             "",
         ]
     )
