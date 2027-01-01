@@ -1,4 +1,4 @@
-# MeetingAI
+# GlitchCue
 
 [![Stable v2.2.0](https://img.shields.io/badge/release-v2.2.0-16825d.svg)](https://github.com/NeroG8/MeetingAI/releases/tag/v2.2.0)
 [![CI](https://github.com/NeroG8/MeetingAI/actions/workflows/ci.yml/badge.svg)](https://github.com/NeroG8/MeetingAI/actions/workflows/ci.yml)
@@ -7,29 +7,62 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
-**录下问题，边操作边讲，让编程助手按时间点查看现场。**
+**刚才那条报错写了什么？** GlitchCue 从本地录屏里找出一闪而过的提示，留下时间点和原尺寸局部截图，方便你和 Codex 或 Claude Code 一起核对。
 
-MeetingAI 提供本地命令行工具和可选的 [Agent Skill](skills/meetingai/SKILL.md)。它把录屏整理成带时间戳的简报和拼图。Claude Code、Codex 等编程助手可以先看全程概览，再按需放大一条报错，或用几张连续画面看清一次拖拽。
+![机器人走到门前，右上角闪过一条报错。GlitchCue 随后展示第 2.250 秒的局部截图。](docs/demo/glitchcue-zh.gif)
 
-![OBS 游戏录屏、带编号的拼图和一闪而过的报错特写](docs/assets/hero.png)
+[5 秒原片](docs/demo/flash.mp4) · [分析简报](docs/demo/brief.md) · [画面拼图](docs/demo/sheet-1.jpg) · [原尺寸截图](docs/demo/E1.jpg)
 
-> 我做独立游戏时，经常花好几分钟复现一个 Bug，报错却只闪了一下。我想边录边说一句“转镜头的时候看右上角”，让编程助手自己找到那一刻。这就是我做 MeetingAI 的起点。
+游戏画面是专门制作的合成样例，分析结果来自已发布的命令行工具。**第 2.250 秒**的截图里写着 `E042 GATE_LOCKED` 和 `Switch 03 is offline.`，这条报错只出现了半秒。简报把区间显示到十分之一秒，发布时仅缩短了两处本地路径。
 
-## 先试一段录屏
+**GlitchCue 是 MeetingAI 的新展示名。** 仓库地址不变，安装包、命令和[可选技能](skills/meetingai/)仍叫 `meetingai`。已经装好的版本可以继续用。
 
-准备 Python 3.10+ 和 [uv](https://docs.astral.sh/uv/)，确保能在终端运行 `ffmpeg` 和 `ffprobe`。Windows 可以用 `winget install Gyan.FFmpeg` 安装，macOS 用 `brew install ffmpeg`，Debian 或 Ubuntu 用 `sudo apt install ffmpeg`。
+### 什么时候值得用？
 
-把 `demo.mp4` 换成本地录屏路径。支持 `.mp4`、`.mkv`、`.mov`、`.webm` 和 `.avi`。第一次可以只看画面，跳过语音模型下载。
+如果视频很短，问题一眼就能看出来，直接问支持视频的助手就够了。我做独立游戏时常遇到另一种情况，复现问题要花好几分钟，等我想起来截图，报错早就消失了。
+
+| 操作时遇到的情况 | 能回头核对什么 |
+| --- | --- |
+| “转镜头的时候右上角闪了一下。” | 按事件编号回到原视频，按原分辨率读出报错。 |
+| 角色落地后，你才说“刚才落地有点怪”。 | 自动回看可以从这句讲解向前找最多四秒，选出动作前后最多六张画面。 |
+| 队友想确认你看到的现象。 | 可以只分享时间点和局部截图。整段 OBS 录屏留在本机，想看其他细节时还能继续查。 |
+
+短暂的提示也可能漏检。截图可以证明当时显示了什么，具体原因还要结合代码判断。编程助手可能把它读取的图片和文字发送给模型服务商。
+
+## 先试一下样例
+
+**用编程助手安装**时，把下面这段话复制给能操作终端的 Codex 或 Claude Code。
+
+```text
+帮我安装 https://github.com/NeroG8/MeetingAI 里的 GlitchCue。
+先检查 meetingai 命令、FFmpeg、FFprobe 和 meetingai 技能是否已装好。
+下载或安装前先问我。只用仓库的 docs/demo/flash.mp4 做测试，
+加上 --no-speech，告诉我报错出现的时间，并给我看实际截图。
+```
+
+**自己在终端里试**时，准备 Python 3.10+、[uv](https://docs.astral.sh/uv/) 和包含 FFprobe 的 FFmpeg。如果找不到命令，查看[安装指南](skills/meetingai/references/first-run.md)。[下载 flash.mp4](https://raw.githubusercontent.com/NeroG8/MeetingAI/main/docs/demo/flash.mp4) 后，在视频所在文件夹运行下面的命令。这一步不需要下载语音模型。
 
 ```sh
 uv tool install https://github.com/NeroG8/MeetingAI/releases/download/v2.2.0/meetingai-2.2.0-py3-none-any.whl
 meetingai --version
-meetingai brief "demo.mp4" --no-speech
+meetingai brief "flash.mp4" --no-speech
 ```
 
-打开命令输出中列出的 `brief.md` 和 `sheet-*.jpg`。每张拼图最多有九帧，每帧都有编号。后续放大需要用到原视频，请保留原文件。如果安装后找不到命令，运行 `uv tool update-shell` 并重新打开终端。
+打开命令列出的 `brief.md` 和 `sheet-1.jpg`，再运行自己输出里 **Zoom** 后面的命令。演示中的 `meetingai look 5cd6b999 E1` 会列出两张截图的路径，打开第一张就能看到 `00:02.250` 的报错。你的运行编号可能不同。后续放大还需要原视频，请保留原文件。
 
-**录屏里有讲解时**，先下载 Whisper 模型并做一次本地自检。`setup` 默认在 CPU 上选用 `small`，在 CUDA 上选用 `large-v3-turbo`。Windows 或 Linux 的 NVIDIA 用户也可以通过 Git 安装带 CUDA 运行库的版本，命令是 `uv tool install "meetingai[cuda] @ git+https://github.com/NeroG8/MeetingAI.git@v2.2.0"`。
+### 让编程助手使用它
+
+技能负责教助手调用工具，需要单独安装。装好 Node.js 后运行下方命令，或将[整个技能文件夹](skills/meetingai/)连同 `references/` 复制到助手的技能目录中。
+
+```sh
+npx skills add NeroG8/MeetingAI --skill meetingai
+```
+
+可以这样问：“看一下我刚录的视频。转镜头的时候右上角闪了一条警告，帮我找出时间点和截图。” 无声录屏可以让助手跳过语音识别。支持本地 `.mp4`、`.mkv`、`.mov`、`.webm` 和 `.avi` 文件。
+
+### 需要分析讲解时再装语音模型
+
+`setup` 会下载本地 Whisper 模型，默认在 CPU 上用 `small`，在 CUDA 上用 `large-v3-turbo`。把下面的 `demo.mp4` 换成你自己边操作边讲解的录屏。
 
 ```sh
 meetingai setup
@@ -37,15 +70,14 @@ meetingai doctor
 meetingai brief "demo.mp4"
 ```
 
-**交给编程助手时**，可以运行 `npx skills add NeroG8/MeetingAI` 安装或更新技能（需要 Node.js），也可以直接使用[技能文件](skills/meetingai/SKILL.md)。试着这样说。
+<details>
+<summary>旧版升级、NVIDIA 加速和 2.2.0 的其他改动</summary>
 
-> 看一下我刚录的视频。转镜头的时候右上角闪了一条警告，帮我找出原文和时间点。
+- 如果之前用 `uv tool` 安装，升级时在安装命令的 `install` 后面加上 `--force`，并更新技能。首次运行会重新生成简报，兼容的 2.1.0 画面扫描和语音转写缓存仍可复用。使用 0.1.0 旧脚本的用户还需移除 `--terms`。
+- Windows 或 Linux 用户若需要 NVIDIA 加速库，可以改用 `uv tool install "meetingai[cuda] @ git+https://github.com/NeroG8/MeetingAI.git@v2.2.0"` 安装。
+- 查看帮助、配置或缓存时加载的模块更少。长录屏可以复用讲解和画面的对应关系。多条音视频轨道缺少时长信息时，只需扫描一次。
 
-## 2.2.0 有哪些变化
-
-- **自动回看。** 角色停住后，你可以说“刚才落地有点怪”。MeetingAI 会在讲解前最多四秒内寻找相关动作，重新读取原视频，挑出前后最多六张画面。如果没有可靠的讲解，它还可以复查持续运动中短暂静止又恢复的片段。
-- **减少重复工作。** 查看帮助、配置或缓存时，不再加载图像和语音处理模块。长录屏只需对齐一次讲解和画面，再按时间查找附近的变化。缺少时长信息时，一次扫描即可检查多条音视频轨道。
-- **从旧版升级。** 如果之前用 `uv tool` 安装，请在上面的安装命令中把 `--force` 加在 `install` 后面，并同步更新技能。首次使用会重新生成简报，兼容的 2.1.0 画面扫描和语音转写缓存仍可复用。使用 0.1.0 旧脚本的用户还需移除 `--terms`。
+</details>
 
 ## 找到要看的那一刻
 

@@ -1,4 +1,4 @@
-# MeetingAI
+# GlitchCue
 
 [![Stable v2.2.0](https://img.shields.io/badge/release-v2.2.0-16825d.svg)](https://github.com/NeroG8/MeetingAI/releases/tag/v2.2.0)
 [![CI](https://github.com/NeroG8/MeetingAI/actions/workflows/ci.yml/badge.svg)](https://github.com/NeroG8/MeetingAI/actions/workflows/ci.yml)
@@ -7,29 +7,62 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
-**Record the bug. Talk through what you expected. Give your coding agent a timeline it can inspect.**
+**What did that error say?** GlitchCue finds brief events in local screen recordings and gives you a timestamp and a native-size crop to check with Codex or Claude Code.
 
-MeetingAI is a local CLI and an optional [Agent Skill](skills/meetingai/SKILL.md). It turns a screen recording into a timestamped brief and contact sheets. A coding agent such as Claude Code or Codex can read the overview, then zoom in on an error message or replay a drag as a short sequence of images.
+![A robot reaches a gate. A message flashes in the top right. GlitchCue shows the crop at 00:02.250.](docs/demo/glitchcue.gif)
 
-![An OBS gameplay clip, a labeled contact sheet and a close-up of a brief error](docs/assets/hero.png)
+[Original 5-second clip](docs/demo/flash.mp4) · [Brief](docs/demo/brief.md) · [Contact sheet](docs/demo/sheet-1.jpg) · [Full-size crop](docs/demo/E1.jpg)
 
-> I built MeetingAI while making an indie game. A bug can take minutes to reproduce and disappear in a fraction of a second. I wanted to say “watch the top right when I turn the camera” and give my agent a way to find that moment.
+The game scene is synthetic. The results are from the released CLI. At **00:02.250**, the crop shows `E042 GATE_LOCKED` and `Switch 03 is offline.` The message lasts half a second. The brief rounds the interval to tenths. We shortened the two local paths for publication.
 
-## Try it on a recording
+**GlitchCue is the display name of MeetingAI.** The repository, package, command and [optional skill](skills/meetingai/) still use `meetingai`. Existing installs keep working.
 
-Use Python 3.10+ and [uv](https://docs.astral.sh/uv/). Install FFmpeg with FFprobe on your `PATH`. On Windows use `winget install Gyan.FFmpeg`, on macOS `brew install ffmpeg`, or on Debian/Ubuntu `sudo apt install ffmpeg`.
+### When is it worth using?
 
-Replace `demo.mp4` with a local `.mp4`, `.mkv`, `.mov`, `.webm` or `.avi` file. This first run works without a speech model.
+For a quick question about an obvious moment in a short clip, your assistant's video input may be enough. I built this while making an indie game because a bug could take minutes to reproduce and vanish before I could grab a screenshot.
+
+| What happened | What you can check |
+| --- | --- |
+| “Something flashed when I turned the camera.” | Open the event ID to read the message at its original resolution. |
+| “That landing looked wrong.” You say it **after** the jump. | Automatic replay can search up to four seconds back from a spoken cue and show up to six frames around the movement. |
+| A teammate wants to check your finding. | Share just the relevant time and crop. Keep the full OBS recording local and return to it for more detail. |
+
+GlitchCue can miss a brief event. A screenshot tells you what appeared. Check the code before deciding why. Your assistant may send any images or text it opens to its provider.
+
+## Try the demo
+
+**With a coding agent**, paste this into Codex or Claude Code with terminal access.
+
+```text
+Help me set up GlitchCue from https://github.com/NeroG8/MeetingAI.
+Check the meetingai CLI, FFmpeg, FFprobe and the meetingai skill first.
+Ask before downloads or installs. Use only the repo's docs/demo/flash.mp4
+with --no-speech. Show me when the message flashed and the actual crop.
+```
+
+**From a terminal**, use Python 3.10+, [uv](https://docs.astral.sh/uv/) and FFmpeg with FFprobe. See the [setup guide](skills/meetingai/references/first-run.md) if a command is missing. [Download flash.mp4](https://raw.githubusercontent.com/NeroG8/MeetingAI/main/docs/demo/flash.mp4) and run these commands in its folder. No speech model is needed.
 
 ```sh
 uv tool install https://github.com/NeroG8/MeetingAI/releases/download/v2.2.0/meetingai-2.2.0-py3-none-any.whl
 meetingai --version
-meetingai brief "demo.mp4" --no-speech
+meetingai brief "flash.mp4" --no-speech
 ```
 
-Open the `brief.md` and `sheet-*.jpg` paths printed by the command. Each sheet shows up to nine labeled frames. Keep the original recording available for zooms. If the command is missing after installation, run `uv tool update-shell` and reopen the terminal.
+Open `brief.md` and `sheet-1.jpg` at the paths shown. Run the **Zoom** command from your own output. In the demo, `meetingai look 5cd6b999 E1` prints two crop paths. Open the first one at `00:02.250`. Your run ID may differ. Keep the recording for follow-up requests.
 
-**For narration**, download and test a local Whisper model once. By default `setup` chooses `small` on CPU or `large-v3-turbo` on CUDA. For NVIDIA GPU libraries on Windows or Linux, you can install the CUDA extra with Git using `uv tool install "meetingai[cuda] @ git+https://github.com/NeroG8/MeetingAI.git@v2.2.0"`.
+### Connect a coding agent
+
+The skill teaches the agent how to use the CLI. Install it separately using Node.js, or copy the entire [skill folder](skills/meetingai/) including `references/` into your agent's skills directory.
+
+```sh
+npx skills add NeroG8/MeetingAI --skill meetingai
+```
+
+Try asking “Check my latest screen recording. What warning appeared when I turned the camera? Show me the time and the image.” For a silent recording, ask it to skip speech. Supported local files include `.mp4`, `.mkv`, `.mov`, `.webm` and `.avi`.
+
+### Add narration when you need it
+
+`setup` downloads a local Whisper model, typically `small` on CPU or `large-v3-turbo` on CUDA. Replace `demo.mp4` with your own narrated recording.
 
 ```sh
 meetingai setup
@@ -37,15 +70,14 @@ meetingai doctor
 meetingai brief "demo.mp4"
 ```
 
-**For a coding agent**, install or refresh the skill with `npx skills add NeroG8/MeetingAI` (requires Node.js), or use the [skill file](skills/meetingai/SKILL.md) directly. Try a request like this.
+<details>
+<summary>Upgrading, NVIDIA support and other 2.2.0 changes</summary>
 
-> Check my latest screen recording. Find the warning that appears when I turn the camera and quote the message with its timestamp.
+- For an existing `uv tool` install, add `--force` after `install` when upgrading and refresh the skill. The first run rebuilds the brief and can reuse compatible 2.1.0 scan and transcription data. Remove `--terms` from 0.1.0 scripts.
+- For the optional NVIDIA libraries on Windows or Linux, use `uv tool install "meetingai[cuda] @ git+https://github.com/NeroG8/MeetingAI.git@v2.2.0"` instead of the wheel.
+- Help, config and cache commands load fewer modules. Long recordings reuse cue alignment. A single scan can recover missing durations for multiple tracks.
 
-## What changed in 2.2.0
-
-- **Automatic replay.** If you say “that landing looked odd” after the character stops, MeetingAI can search up to four seconds back and take a closer look at the original video. It selects up to six frames around the movement. With no reliable narration it can check a brief pause during sustained motion.
-- **Faster everyday commands.** Help, configuration and cache commands skip loading the image and speech engines. Long recordings reuse aligned speech cues and look up nearby changes by time. Missing track durations are measured in one streaming pass.
-- **Upgrading.** For an existing `uv tool` installation, add `--force` after `install` in the command above. Refresh the skill too. Your first run rebuilds the brief and can reuse compatible scan and speech data from 2.1.0. Remove `--terms` from any 0.1.0 scripts.
+</details>
 
 ## Find the right moment
 

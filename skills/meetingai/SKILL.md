@@ -1,12 +1,17 @@
 ---
 name: meetingai
 description: >-
-  Understand a local screen recording (.mp4, .mkv, .mov, .webm, .avi) including OBS gameplay,
-  silent bug reports, UI demos, code and 3D editor reviews. Use for a video path or
-  "看一下我刚录的视频", "录屏里说的" or "latest screen recording". For online links use media-study.
+  Debug from a local screen recording (.mp4, .mkv, .mov, .webm, .avi). Find a fleeting
+  error, replay an action or match spoken feedback to timestamped frames in OBS gameplay,
+  silent bug reports, UI demos, code and 3D editor reviews. Use for a local video path,
+  "看一下我刚录的视频", "录屏里说的", "latest screen recording" or GlitchCue (MeetingAI) setup.
+  For online links use media-study if available.
 ---
 
-# MeetingAI
+# GlitchCue (MeetingAI)
+
+The skill and the `meetingai` CLI install separately. For setup requests or a missing
+command, follow [First run](references/first-run.md). For an ordinary recording, start here.
 
 1. Run `meetingai brief '<video path>'`. If the user refers to their latest recording
    without a path, run `meetingai brief --latest`. Report which file was selected.
@@ -37,6 +42,7 @@ description: >-
    from a spoken cue or a small event was missed, seek the exact time. Batch related look targets.
    Use the actual run ID or quoted directory from the receipt.
    - `meetingai look <run> E1` for a transient event.
+     Add `--crop full` for the entire frame when the surrounding context matters.
    - `meetingai look <run> F07 --crop bottom-right` for tiny UI details. Optional `--ocr`
      uses a local backend. Verify OCR on the image.
    - `meetingai look <run> 01:10.125 01:10.625 --crop center` for two precise moments.
@@ -51,9 +57,9 @@ description: >-
 ## Recovery
 
 - A CLI timeout may be retried once using the exact resolved file, never a new `--latest`.
-- Exit 2 means check the path, target, selection or source change. Exit 3 means a missing tool
-  or model. Run `meetingai doctor` and show the suggested fix. If visuals suffice,
-  `--no-speech` skips the speech model but still requires FFmpeg and FFprobe.
+- Exit 2 means check the path, target, selection or source change. If the CLI exits 3,
+  run `meetingai doctor` and follow [First run](references/first-run.md) for the missing
+  tool or model. If visuals suffice, `--no-speech` skips the speech model.
 - Exit 4 means check recording has stopped or the file is damaged. Exit 5 means check disk
   and diagnostics. Do not install tools, download weights or clear caches without authorization.
 - Sensitive runs skip shared stages and retained native frames. Briefs, previews and any requested
